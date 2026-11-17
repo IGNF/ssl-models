@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass, field
 
+from hydra_zen import store
+
 from ssl_models.conf.dataset.utils import (
     DatasetConfig,
     InputRasterConfig,
     PatchSizeConfig,
     TargetRasterConfig,
-    register_dataset,
 )
 from ssl_models.dataset.hi_ucd import HiUCDDataset
 
@@ -24,7 +25,7 @@ HI_UCD_CLASS_NAMES = [
 ]
 
 
-@register_dataset("hi_ucd")
+@store(group="dataset", name="hi_ucd")
 @dataclass
 class HiUCDConfig(DatasetConfig):  # noqa: D101
     rel_dir: str = "Hi-UCD"
