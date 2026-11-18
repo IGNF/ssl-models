@@ -56,7 +56,6 @@ class MAE(BaseMIM):
         )
         self.init_kwargs = init_kwargs  # used to export model config
 
-
         self.encoder = nn.ModuleDict(
             {
                 name_mod: Transformer(
