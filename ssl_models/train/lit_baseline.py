@@ -20,7 +20,7 @@ torch.set_float32_matmul_precision(precision="medium")
 class LitBaseline(LitBase):
     """Baseline module for fine-tuning."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         # shared args
         dataset: DatasetConfig,
@@ -33,7 +33,6 @@ class LitBaseline(LitBase):
         pretrained_path: str | None = None,
         freeze: bool = False,
         use_ema: bool = False,
-        ema_interval: Literal["epoch", "step"] = "epoch",
         ema_momentum: float | None = None,
         ema_momentum_end: float | None = None,
         keep_norm: bool = True,
@@ -93,7 +92,6 @@ class LitBaseline(LitBase):
 
         self.init_ema(
             use_ema=use_ema,
-            ema_interval=ema_interval,
             ema_momentum=ema_momentum,
             ema_momentum_end=ema_momentum_end,
         )

@@ -30,9 +30,6 @@ RGB_BANDS = 3
 class LitBase(LightningModule, ABC):
     """Lightning base module."""
 
-    # random augmentations (crops, jitter, blur) also at val/test
-    augment_eval: bool = False
-
     def __init__(
         self, dataset: DatasetConfig, augment: AugmentConfig | DINOv3AugmentConfig
     ) -> None:
@@ -44,7 +41,6 @@ class LitBase(LightningModule, ABC):
 
         # EMA of `self.model`, set with `init_ema` by subclasses that use it
         self.ema_model = None
-        self.ema_interval = "epoch"
         self.ema_momentum = None
         self.ema_momentum_end = None
         self._last_ema_step = 0
@@ -86,7 +82,6 @@ class LitBase(LightningModule, ABC):
     def init_ema(
         self,
         use_ema: bool,
-        ema_interval: Literal["epoch", "step"],
         ema_momentum: float | None,
         ema_momentum_end: float | None,
     ) -> None:
@@ -96,7 +91,6 @@ class LitBase(LightningModule, ABC):
             for param in self.ema_model.parameters():
                 param.requires_grad = False
             self.ema_model.eval()
-        self.ema_interval = ema_interval
         self.ema_momentum = ema_momentum
         self.ema_momentum_end = ema_momentum_end
 
@@ -227,38 +221,43 @@ class LitBase(LightningModule, ABC):
         batch: dict,  # noqa: ARG002
         batch_idx: int,  # noqa: ARG002
     ) -> None:
-        """EMA update after each optimizer step, if `ema_interval == "step"`."""
+        """EMA update after each optimizer step, in pretraining."""
         if (
             self.ema_model is not None
-            and self.ema_interval == "step"
+            and self.trainer.ssl_phase == "pretrain"
             and self.global_step != self._last_ema_step  # skip accumulation steps
         ):
             self._last_ema_step = self.global_step
             self.update_ema()
 
     def on_train_epoch_end(self) -> None:
-        """EMA update after each epoch, if `ema_interval == "epoch"`."""
-        if self.ema_model is not None and self.ema_interval == "epoch":
+        """EMA update after each epoch, in probing / finetuning."""
+        if self.ema_model is not None and self.trainer.ssl_phase != "pretrain":
             self.update_ema()
 
     def momentum(self) -> float:
-        """EMA momentum of the current update, with a cosine schedule over the fit.
+        """EMA momentum of the current update.
 
-        From `ema_momentum` (default `1 - 1 / (0.2 * nb of updates)`) to
-        `ema_momentum_end` (constant if None), with an update at each step or
-        epoch (`ema_interval`). Computed at each fit: the number of updates
-        differs between phases (pretrain / probe / finetune).
+        In pretraining (an update at each step), a cosine schedule over the fit
+        from `ema_momentum` (default `1 - 1 / (0.2 * nb of steps)`) to
+        `ema_momentum_end` (constant if None). In probing / finetuning (an update
+        at each epoch), a constant `1 - 1 / (0.2 * nb of epochs)`.
         """
-        if self.ema_interval == "step":
+        if self.trainer.ssl_phase == "pretrain":
             # called after the optimizer step, which increments `global_step`
-            update, n_updates = self.global_step - 1, self.total_steps()
+            update, num_updates = self.global_step - 1, self.total_steps()
+            start = (
+                self.ema_momentum
+                if self.ema_momentum is not None
+                else 1 - 1 / (0.2 * num_updates)
+            )
+            end = self.ema_momentum_end if self.ema_momentum_end is not None else start
         else:
-            update, n_updates = self.current_epoch, self.trainer.max_epochs
-        start = self.ema_momentum
-        if start is None:
-            start = 1 - 1 / (0.2 * n_updates)
-        end = start if self.ema_momentum_end is None else self.ema_momentum_end
-        return cosine(start, end, update, n_updates)
+            update, num_updates = self.current_epoch, self.trainer.max_epochs
+            start = 1 - 1 / (0.2 * num_updates)
+            end = start
+
+        return cosine(start, end, update, num_updates)
 
     @torch.no_grad()
     def update_ema(self) -> None:
@@ -337,8 +336,10 @@ class LitBase(LightningModule, ABC):
         batch: dict[str, Tensor],
         logits: dict[str, Tensor],
         stage: Literal["train", "val", "test"],
-    ) -> Tensor:
-        """Compute prediction loss."""
+    ) -> Tensor | int:
+        """Compute the prediction loss, summed over the targets, and update the
+        metrics. Without logits (dataset without targets), 0: an int, so not logged
+        at the step level."""
         loss_pred = 0
         for name_target, target in self.dataset.targets.items():
             logits_target = logits[name_target]
@@ -385,10 +386,11 @@ class LitBase(LightningModule, ABC):
                 logits_selected,
                 targets_selected,
             )
-        if not isinstance(loss_pred, Tensor):
-            loss_pred = 0 * list(logits.values()).pop().mean()
-
         self.metrics[f"loss_pred_{stage}"].update(loss_pred)
+
+        if not isinstance(loss_pred, Tensor):
+            loss_pred = 0 * list(logits.values()).pop().mean() if logits else 0
+
         return loss_pred
 
     def probe_or_finetune_step(
@@ -406,16 +408,19 @@ class LitBase(LightningModule, ABC):
         else:
             model = self.model
 
-        batch, _, _, _, logits = model(batch, ssl_phase=self.trainer.ssl_phase)
-        loss_pred = self.compute_loss_pred(batch, logits, stage=stage)
+        outputs = model(batch, ssl_phase=self.trainer.ssl_phase)
+
+        loss_pred = self.compute_loss_pred(batch, outputs["logits"], stage=stage)
         log_inputs, log_preds, log_targets = self.compute_logs_pred(
             batch,
-            logits,
+            outputs["logits"],
             ssl_phase=self.trainer.ssl_phase,
             stage=stage,
         )
+
         return {
             "loss": loss_pred,
+            "loss_pred": loss_pred,
             "log_inputs": log_inputs,
             "log_preds": log_preds,
             "log_targets": log_targets,
@@ -428,8 +433,14 @@ class LitBase(LightningModule, ABC):
     ) -> dict[str, torch.Tensor]:
         """Shared step for training/validation."""
         # augment (resize and rescale included) for all models here: global views
-        # at the keys of the batch, local views (if any) at `{key}_local`
-        batch = self.augment(batch, random=stage == "train" or self.augment_eval)
+        # at the keys of the batch, local views (if any) at `{key}_local`, only
+        # for pretraining (a single global view for probing/finetuning); random
+        # crops, jitter and blur at train only (flips at all stages)
+        batch = self.augment(
+            batch,
+            random=self.trainer.ssl_phase == "pretrain",
+            multi_view=self.trainer.ssl_phase == "pretrain",
+        )
 
         match self.trainer.ssl_phase:
             case "pretrain":

@@ -1,4 +1,4 @@
-"""Step-based schedules (lr, weight decay, DINO teacher temperature and momentum)."""
+"""Schedules of the lr, weight decay, DINO teacher temperature and EMA momentum."""
 
 import math
 from typing import Literal
@@ -35,13 +35,18 @@ def lr_factor(
 
     if step < round(freeze_pct * total):
         return 0.0
-    if step < warmup:
-        return (step + 1) / warmup
+
     match schedule:
         case "cosine":
-            return cosine(1.0, final_ratio, step - warmup, total - warmup)
+            if step < warmup:
+                return cosine(0.04, 1.0, step, warmup)
+            else:
+                return cosine(1.0, final_ratio, step - warmup, total - warmup)
         case "constant":
-            return 1.0
+            if step < warmup:
+                return (step + 1) / warmup
+            else:
+                return 1.0
         case _:
             msg = f"Invalid lr schedule {schedule}. Expected 'cosine' or 'constant'."
             raise ValueError(msg)

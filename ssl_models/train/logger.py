@@ -202,66 +202,44 @@ class MetricsLogger(Callback):
         stage: Literal["train", "val", "test"],
     ) -> None:
         """Log epoch metrics for training/val/test."""
-        match trainer.ssl_phase:
-            case "pretrain":
-                self.log_metric(
-                    pl_module=pl_module,
-                    name=f"{trainer.ssl_phase}_loss_rec/{stage}",
-                    value=pl_module.metrics[f"loss_rec_{stage}"].compute(),
-                )
-                pl_module.metrics[f"loss_rec_{stage}"].reset()
-            case "probe" | "finetune":
-                self.log_metric(
-                    pl_module=pl_module,
-                    name=f"{trainer.ssl_phase}_loss_pred/{stage}",
-                    value=pl_module.metrics[f"loss_pred_{stage}"].compute(),
-                )
-                pl_module.metrics[f"loss_pred_{stage}"].reset()
+        if trainer.ssl_phase == "pretrain":
+            self.log_metric(
+                pl_module=pl_module,
+                name=f"{trainer.ssl_phase}_loss_rec/{stage}",
+                value=pl_module.metrics[f"loss_rec_{stage}"].compute(),
+            )
+            pl_module.metrics[f"loss_rec_{stage}"].reset()
 
-                for name_target in pl_module.dataset.targets:
-                    metrics = pl_module.metrics[f"{name_target}_{stage}"].compute()
-                    for name_metric, value in metrics.items():
-                        if name_metric.startswith("per_class_"):
-                            self.log_per_class_metric(
-                                trainer=trainer,
-                                pl_module=pl_module,
-                                name_target=name_target,
-                                name_metric=name_metric.removeprefix("per_class_"),
-                                values=value,
-                                class_names=dataset.targets[name_target].class_names,
-                                stage=stage,
-                            )
-                        elif name_metric == "confusion_matrix":
-                            if not trainer.log_confusion_matrix:
-                                continue
-                            class_names = dataset.targets[name_target].class_names
-                            cm = value.cpu().numpy()
-                            self.log_confmat(
-                                trainer=trainer,
-                                name=f"confmat_{trainer.ssl_phase}_{name_target}_{stage}/confmat",
-                                arr=MetricsLogger.cm2arr(
-                                    cm,
-                                    normalized=False,
-                                    class_names=class_names,
-                                ),
-                                cm=cm,
-                            )
-                            self.log_confmat(
-                                trainer=trainer,
-                                name=f"confmat_{trainer.ssl_phase}_{name_target}_{stage}/confmat_norm",
-                                arr=MetricsLogger.cm2arr(
-                                    cm,
-                                    normalized=True,
-                                    class_names=class_names,
-                                ),
-                            )
-                        else:
-                            self.log_metric(
-                                pl_module=pl_module,
-                                name=f"{trainer.ssl_phase}_{name_target}/{name_metric}_{stage}",
-                                value=value,
-                            )
-                    pl_module.metrics[f"{name_target}_{stage}"].reset()
+        self.log_metric(
+            pl_module=pl_module,
+            name=f"{trainer.ssl_phase}_loss_pred/{stage}",
+            value=pl_module.metrics[f"loss_pred_{stage}"].compute(),
+        )
+        pl_module.metrics[f"loss_pred_{stage}"].reset()
+
+        for name_target in pl_module.dataset.targets:
+            metrics = pl_module.metrics[f"{name_target}_{stage}"].compute()
+            for name_metric, value in metrics.items():
+                if name_metric == "confusion_matrix":
+                    cm = value.cpu().numpy()
+                    self.log_confmat(
+                        trainer=trainer,
+                        name=f"confmat_{trainer.ssl_phase}_{name_target}_{stage}/confmat",
+                        arr=MetricsLogger.cm2arr(cm, normalized=False),
+                        cm=cm,
+                    )
+                    self.log_confmat(
+                        trainer=trainer,
+                        name=f"confmat_{trainer.ssl_phase}_{name_target}_{stage}/confmat_norm",
+                        arr=MetricsLogger.cm2arr(cm, normalized=True),
+                    )
+                else:
+                    self.log_metric(
+                        pl_module=pl_module,
+                        name=f"{trainer.ssl_phase}_{name_target}/{name_metric}_{stage}",
+                        value=value,
+                    )
+            pl_module.metrics[f"{name_target}_{stage}"].reset()
 
     def on_train_epoch_end(
         self,
@@ -284,6 +262,38 @@ class MetricsLogger(Callback):
     ) -> None:
         self.on_epoch_end(trainer=trainer, pl_module=pl_module, stage="test")
 
+    def on_batch_end(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: dict[str, Tensor],
+        stage: Literal["train", "val", "test"],
+    ) -> None:
+        """Log loss, and the other scalar outputs (e.g. its components)."""
+        match trainer.ssl_phase:
+            case "pretrain":
+                name_loss = "loss_rec"
+            case "probe" | "finetune":
+                name_loss = "loss_pred"
+
+        scalars = {
+            name: value
+            for name, value in outputs.items()
+            if isinstance(value, Tensor | float)
+        }
+        # only the loss is divided by the accumulation steps in Lightning
+        scalars[name_loss] = scalars.pop("loss") * trainer.accumulate_grad_batches
+        for name, value in scalars.items():
+            pl_module.log(
+                name=f"{trainer.ssl_phase}_{name}/step_{stage}",
+                value=value,
+                on_step=True,
+                on_epoch=False,
+                prog_bar=True,
+                logger=True,
+                sync_dist=True,
+            )
+
     def on_train_batch_end(
         self,
         trainer: Trainer,
@@ -293,21 +303,21 @@ class MetricsLogger(Callback):
         batch_idx: int,  # noqa: ARG002
         dataloader_idx: int = 0,  # noqa: ARG002
     ) -> None:
-        """Log train loss."""
-        match trainer.ssl_phase:
-            case "pretrain":
-                name = "loss_rec"
-            case "probe" | "finetune":
-                name = "loss_pred"
+        self.on_batch_end(
+            trainer=trainer, pl_module=pl_module, outputs=outputs, stage="train"
+        )
 
-        pl_module.log(
-            name=f"{trainer.ssl_phase}_{name}/step_train",
-            value=outputs["loss"] * trainer.accumulate_grad_batches,
-            on_step=True,
-            on_epoch=False,
-            prog_bar=True,
-            logger=True,
-            sync_dist=True,
+    def on_validation_batch_end(
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: dict[str, Tensor],
+        batch: dict[str, Tensor],  # noqa: ARG002
+        batch_idx: int,  # noqa: ARG002
+        dataloader_idx: int = 0,  # noqa: ARG002
+    ) -> None:
+        self.on_batch_end(
+            trainer=trainer, pl_module=pl_module, outputs=outputs, stage="val"
         )
 
     def log_per_class_metric(
@@ -362,9 +372,9 @@ class MetricsLogger(Callback):
         self,
         pl_module: LightningModule,
         name: str,
-        value: Tensor,
+        value: Tensor | float,
     ) -> None:
-        """Log metric."""
+        """Log epoch metric."""
         pl_module.log(
             name=name,
             value=value,
