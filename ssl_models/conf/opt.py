@@ -14,8 +14,8 @@ class OptConfig:
     `final_lr_ratio` times the lr ("cosine") or a constant lr ("constant").
     The weight decay follows a cosine from `wd` to `wd_end` (constant if None).
 
-    Parameters are matched by substring of their name in the lightning module's
-    `model` (e.g. "patch_embed" matches "backbone.patch_embed.s2.proj.weight").
+    Parameters are matched by substring of their name in the lightning module
+    (e.g. "patch_embed" matches "model.patch_embed.s2.proj.weight").
     """
 
     lr_ref_batch_size: float = 3.0  # remain iso with past runs

@@ -8,7 +8,7 @@ from clearml import Task
 from ssl_models import LOGGER
 from ssl_models.conf.data import DataConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
-from ssl_models.conf.model import BaselineConfig, DINOv3Config, MiMConfig
+from ssl_models.conf.model import BaselineConfig, DINOv3Config, MAEConfig
 from ssl_models.conf.opt import OptFinetuneConfig, OptPretrainConfig, OptProbeConfig
 from ssl_models.conf.run import RunConfig
 from ssl_models.conf.trainer import TrainerConfig
@@ -24,21 +24,12 @@ def run_experiment(
     opt_finetune: OptFinetuneConfig,
     dataset: DatasetConfig,
     data: DataConfig,
-    model: MiMConfig | DINOv3Config | BaselineConfig,
+    model: MAEConfig | DINOv3Config | BaselineConfig,
     trainer: TrainerConfig,
 ) -> None:
     """Run experiment, with arguments set up using hydra zen."""
     trainer_partial = partial(SSLTrainer, run=run, **vars(trainer))
     data_partial = partial(SSLDataModule, dataset=dataset, **vars(data))
-
-    if isinstance(model, DINOv3Config) and (
-        opt_probe.epochs > 0 or opt_finetune.epochs > 0
-    ):
-        msg = (
-            "DINO only supports pretraining for now: "
-            "set opt_probe.epochs=0 and opt_finetune.epochs=0."
-        )
-        raise NotImplementedError(msg)
 
     if (
         run.use_clearml
