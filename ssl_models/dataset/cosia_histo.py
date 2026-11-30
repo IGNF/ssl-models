@@ -97,7 +97,6 @@ class COSIAHistoDataset(GenericDataset):
         splits = data[dataset.split_col].astype(str).str.strip().str.lower()
         data = data.loc[splits.replace(SPLIT_ALIASES) == stage]
 
-        self.aerial_paths = data[dataset.aerial_path_col].tolist()
         rgb_col = dataset.rgb_path_col or dataset.aerial_path_col
         rgb_paths = data[rgb_col].tolist()
         self.rgb_paths = rgb_paths if "rgb" in dataset.filter_inputs else None
