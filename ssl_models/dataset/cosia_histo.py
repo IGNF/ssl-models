@@ -75,9 +75,20 @@ class COSIAHistoDataset(GenericDataset):
         )
 
         required_cols = [dataset.fid_col, dataset.target_path_col]
-        rgb_col = dataset.rgb_path_col or dataset.aerial_path_col
-        if "rgb" in dataset.filter_inputs or "pan" in dataset.filter_inputs:
+        rgb_col = dataset.rgb_path_col
+        pan_col = dataset.pan_path_col
+
+        if "rgb" in dataset.filter_inputs:
             required_cols.append(rgb_col)
+        if "pan" in dataset.filter_inputs:
+            if pan_col is not None:
+                required_cols.append(pan_col)
+            elif "rgb" not in dataset.filter_inputs:
+                msg = "A PAN fallback requires RGB data in filter_inputs."
+                raise ValueError(msg)
+            else:
+                required_cols.append(rgb_col)
+
         self._check_required_cols(
             modalities,
             list(dict.fromkeys(required_cols)),
@@ -97,14 +108,12 @@ class COSIAHistoDataset(GenericDataset):
         splits = data[dataset.split_col].astype(str).str.strip().str.lower()
         data = data.loc[splits.replace(SPLIT_ALIASES) == stage]
 
-        self.aerial_paths = data[dataset.aerial_path_col].tolist()
-        rgb_col = dataset.rgb_path_col or dataset.aerial_path_col
         rgb_paths = data[rgb_col].tolist()
         self.rgb_paths = rgb_paths if "rgb" in dataset.filter_inputs else None
         self.pan_paths = (
-            [str(path).replace("RGB", "PAN") for path in rgb_paths]
-            if "pan" in dataset.filter_inputs
-            else None
+            data[pan_col].tolist()
+            if pan_col is not None and "pan" in dataset.filter_inputs
+            else ([None] * len(data) if "pan" in dataset.filter_inputs else None)
         )
         self.target_paths = data[dataset.target_path_col].tolist()
         self.base_length = len(data)
@@ -140,17 +149,26 @@ class COSIAHistoDataset(GenericDataset):
             meta["rgb_dates"] = self.default_dates
         if self.pan_paths is not None:
             pan_path = self.pan_paths[idx]
-            try:
-                pan_path = self._resolve_raster_path(pan_path)
-                meta["pan_fallback"] = False
-            except ValueError:
-                # Keep RGB-only patches usable by reading the RGB raster as a
-                # temporary PAN input, then synthesizing luminance in postprocess.
+            pan_missing = pan_path is None
+            if isinstance(pan_path, (float, np.floating)):
+                pan_missing = pan_missing or np.isnan(pan_path)
+
+            if pan_missing:
+                meta["pan_fallback"] = True
                 if self.rgb_paths is None:
                     msg = "A PAN fallback requires RGB data."
-                    raise ValueError(msg) from None
+                    raise ValueError(msg)
                 pan_path = self._resolve_raster_path(self.rgb_paths[idx])
-                meta["pan_fallback"] = True
+            else:
+                try:
+                    pan_path = self._resolve_raster_path(pan_path)
+                    meta["pan_fallback"] = False
+                except (TypeError, ValueError):
+                    meta["pan_fallback"] = True
+                    if self.rgb_paths is None:
+                        msg = "A PAN fallback requires RGB data."
+                        raise ValueError(msg) from None
+                    pan_path = self._resolve_raster_path(self.rgb_paths[idx])
             meta["pan_path"] = pan_path
             meta["pan_dates"] = self.default_dates
 

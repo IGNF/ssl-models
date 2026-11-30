@@ -95,8 +95,8 @@ class COSIAHistoConfig(DatasetConfig):  # noqa: D101
     split_gpkg: str = "GLOBAL_ALL_MTD_SPLIT.gpkg"
     fid_col: str = "patch_id"
     split_col: str = "split_1"
-    aerial_path_col: str = "AERIAL_RGBI"
-    rgb_path_col: str | None = None
+    rgb_path_col: str = "AERIAL_RGBI"
+    pan_path_col: str | None = None
     target_path_col: str = "AERIAL_LABEL-COSIA"
     repeats: int = 1
     crop_meters: float = 102.4
