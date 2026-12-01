@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Features
 
+- add `average_precision` and `average_recall` for `segment` and `change_detect` targets.
+- log per-class IoU, F1, precision and recall, enabled with `run.log_per_class_metrics` (options: `per_class_metrics`, `per_class_stages`).
+- add optional `class_names` to target configs, set for FLAIR (cosia), Hi-UCD, PASTIS-HD, S2-NAIP and Tempetes.
+- add the COSIA-Histo dataset (`cosia_histo`) with the `cosia` target, its `remap_to_others_after_class` option, and the coarser `cosia_artif_{large,medium,small}` nomenclature targets.
+- label confusion matrix axes with class names, save one `.npy` per epoch, and allow disabling it with `run.log_confusion_matrix`.
 - label confusion matrix axes with class names and keep per-epoch npy ([57b1318](https://github.com/IGNF/ssl-models/commit/57b1318bb6e53e89302e8108da847d67154b0b7c) by Michael Vaccaro).
 - log per-class metrics with class names ([bd01963](https://github.com/IGNF/ssl-models/commit/bd01963a637ad38d545aebf530f47513b73d817b) by Michael Vaccaro).
 - add options to control per-class metric logging ([d26e41f](https://github.com/IGNF/ssl-models/commit/d26e41ff74468e63d59856b19425ec8523bc28ce) by Michael Vaccaro).
