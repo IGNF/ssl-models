@@ -124,12 +124,18 @@ class COSIAHistoDataset(GenericDataset):
             fmt=dataset.default_date_fmt,
         )
 
-        self.label_missing = dataset.cosia.missing_val
+        self.raw_missing = dataset.cosia.missing_val
         self.class_remap_luts = {
             name_target: np.array(remap, dtype=np.int64)
             for name_target, remap in dataset.class_remaps.items()
             if name_target in dataset.targets
         }
+        self.target_missing = {
+            name_target: target.missing_val
+            for name_target, target in dataset.targets.items()
+        }
+        for name_target, lut in self.class_remap_luts.items():
+            lut[lut == -1] = self.target_missing[name_target]
 
     def build_meta(self, idx: int) -> dict:
         """Return paths and dates of each modality.
@@ -192,9 +198,20 @@ class COSIAHistoDataset(GenericDataset):
         for name_target, lut in self.class_remap_luts.items():
             if name_target not in inputs:
                 continue
+
             mask = inputs[name_target]
-            valid = mask != self.label_missing
-            mask[valid] = lut[mask[valid].astype(np.int64)]
+            target_missing = self.target_missing[name_target]
+            remapped = np.full(mask.size, target_missing, dtype=np.int64)
+            mask_flat = mask.ravel()
+
+            valid = mask_flat != self.raw_missing
+            raw = mask_flat[valid]
+            in_range = (raw >= 0) & (raw < lut.size)
+            remapped_valid = remapped[valid]
+            remapped_valid[in_range] = lut[raw[in_range].astype(np.int64)]
+            remapped[valid] = remapped_valid
+
+            mask[...] = remapped.reshape(mask.shape)
 
         inputs["ref_date"] = meta.get(
             "rgb_dates",
