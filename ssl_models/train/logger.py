@@ -217,21 +217,41 @@ class MetricsLogger(Callback):
         )
         pl_module.metrics[f"loss_pred_{stage}"].reset()
 
-        for name_target in pl_module.dataset.targets:
+        for name_target, target in pl_module.dataset.targets.items():
             metrics = pl_module.metrics[f"{name_target}_{stage}"].compute()
             for name_metric, value in metrics.items():
-                if name_metric == "confusion_matrix":
+                if name_metric.startswith("per_class_"):
+                    self.log_per_class_metric(
+                        trainer=trainer,
+                        pl_module=pl_module,
+                        name_target=name_target,
+                        name_metric=name_metric.removeprefix("per_class_"),
+                        values=value,
+                        class_names=target.class_names,
+                        stage=stage,
+                    )
+                elif name_metric == "confusion_matrix":
+                    if not trainer.log_confusion_matrix:
+                        continue
                     cm = value.cpu().numpy()
                     self.log_confmat(
                         trainer=trainer,
                         name=f"confmat_{trainer.ssl_phase}_{name_target}_{stage}/confmat",
-                        arr=MetricsLogger.cm2arr(cm, normalized=False),
+                        arr=MetricsLogger.cm2arr(
+                            cm,
+                            normalized=False,
+                            class_names=target.class_names,
+                        ),
                         cm=cm,
                     )
                     self.log_confmat(
                         trainer=trainer,
                         name=f"confmat_{trainer.ssl_phase}_{name_target}_{stage}/confmat_norm",
-                        arr=MetricsLogger.cm2arr(cm, normalized=True),
+                        arr=MetricsLogger.cm2arr(
+                            cm,
+                            normalized=True,
+                            class_names=target.class_names,
+                        ),
                     )
                 else:
                     self.log_metric(

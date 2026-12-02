@@ -42,6 +42,11 @@ class SSLTrainer(pl.Trainer):
         self.exp_version = get_hydra_timestamp()
 
         self.logged_images_per_epoch = run.logged_images_per_epoch
+        self.log_per_class_metrics = run.log_per_class_metrics
+        self.per_class_metrics = run.per_class_metrics
+        self.per_class_stages = run.per_class_stages
+        self.log_confusion_matrix = run.log_confusion_matrix
+        self._check_per_class_options()
         self.probe_every_n_samples = run.probe_every_n_samples
 
         # read by the lightning module to configure the optimization

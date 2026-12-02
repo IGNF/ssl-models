@@ -5,7 +5,6 @@ from typing import Literal
 import numpy as np
 import torch
 from einops import rearrange
-from pytorch_lightning.utilities.rank_zero import rank_zero_only
 from torch import Tensor
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler

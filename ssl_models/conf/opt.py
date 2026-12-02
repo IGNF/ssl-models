@@ -36,6 +36,7 @@ class OptConfig:
     accumulate_grad_batches: int = 1
     monitor: str | None = None
     patience: int | None = None
+    init_from_ema: bool = False  # start the fit from the EMA weights (if any)
 
 
 @store(group="opt_pretrain", name="default_pretrain")
