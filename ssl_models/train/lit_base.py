@@ -474,3 +474,12 @@ class LitBase(LightningModule, ABC):
         batch_idx: int,  # noqa: ARG002
     ) -> dict[str, torch.Tensor]:
         return self.shared_step(batch, stage="test")
+
+    def on_fit_start(self) -> None:
+        """Start the fit from the EMA weights if `init_from_ema` (not when resuming)."""
+        if (
+            self.trainer.opt.init_from_ema
+            and self.ema_model is not None
+            and self.trainer.ckpt_path is None
+        ):
+            self.model.load_state_dict(self.ema_model.state_dict())
