@@ -149,6 +149,8 @@ class MetricsLogger(Callback):
         normalized: bool = False,
         class_names: list[str] | None = None,
     ) -> np.ndarray:
+        """Plot the confusion matrix (row-normalized if `normalized`) as an RGB image
+        [3, H, W], with `class_names` on the axes if they match the classes."""
         if class_names is not None and len(class_names) != cm.shape[0]:
             class_names = None
 
@@ -201,7 +203,8 @@ class MetricsLogger(Callback):
         pl_module: LightningModule,
         stage: Literal["train", "val", "test"],
     ) -> None:
-        """Log epoch metrics for training/val/test."""
+        """Log the epoch losses and the metrics of each target: scalar metrics,
+        per-class metrics (see `log_per_class_metric`) and confusion matrices."""
         if trainer.ssl_phase == "pretrain":
             self.log_metric(
                 pl_module=pl_module,
@@ -383,6 +386,8 @@ class MetricsLogger(Callback):
         arr: np.ndarray,
         cm: np.ndarray | None = None,
     ) -> None:
+        """Log the confusion matrix image `arr` and, if given, save the matrix `cm`
+        of the epoch as `.npy`."""
         trainer.tb_logger.add_image(name, arr, trainer.current_epoch)
         if cm is not None:
             prefix = f"{trainer.tb_logger.log_dir}/{name.split('/')[0]}"
