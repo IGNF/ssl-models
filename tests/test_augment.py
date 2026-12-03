@@ -105,8 +105,7 @@ def test_default_view_is_resize(interpolate, random):
     batch = {"a": torch.rand(2, 3, 4, 20, 20), "a_dates": torch.zeros(2, 3, 3)}
     out = augment(batch, random=random)
     expected = F.interpolate(batch["a"].flatten(0, 1), size=10, mode=interpolate)
-    # allclose: bilinear output depends on the [B, D, C] flattening up to rounding
-    assert torch.allclose(out["a"], expected.unflatten(0, (2, 3)))
+    assert torch.equal(out["a"], expected.unflatten(0, (2, 3)))
     assert out["a_dates"] is batch["a_dates"]  # other keys kept
 
 
