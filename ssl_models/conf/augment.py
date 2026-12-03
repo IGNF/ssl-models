@@ -32,7 +32,7 @@ class DINOv3AugmentConfig:
     # geometric (shared by all modalities and dates of a view)
     interpolate: str = "bilinear"
     flip: bool = True
-    ratio: list[float] = field(default_factory=lambda: [3 / 4, 4 / 3])
+    ratio: list[float] = field(default_factory=lambda: [1.0, 1.0])
     # photometric (after rescaling, inputs only)
     jitter_prob: float = 0.8
     brightness: float = 0.2
@@ -41,10 +41,10 @@ class DINOv3AugmentConfig:
     blur_min_size: int = 32
     # global views
     num_global: int = 2
-    global_scale: list[float] = field(default_factory=lambda: [0.32, 1.0])
-    global_blur_probs: list[float] = field(default_factory=lambda: [1.0, 0.1])
+    global_scale: list[float] = field(default_factory=lambda: [1.0, 1.0])
+    global_blur_probs: list[float] = field(default_factory=lambda: [0.])
     # local views
     num_local: int = 8
-    local_scale: list[float] = field(default_factory=lambda: [0.05, 0.32])
-    local_blur_probs: list[float] = field(default_factory=lambda: [0.5])
+    local_scale: list[float] = field(default_factory=lambda: [0.218, 0.218])
+    local_blur_probs: list[float] = field(default_factory=lambda: [0.])
     local_size_ratio: float = 0.4375  # local view size / image size

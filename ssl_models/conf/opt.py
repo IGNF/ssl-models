@@ -52,15 +52,15 @@ class OptPretrainConfig(OptConfig):  # noqa: D101
 class OptDINOv3PretrainConfig(OptPretrainConfig):
     """DINOv3 pretraining optimizer config."""
 
-    base_lr: float = 2e-3
+    base_lr: float = 1e-3
     lr_ref_batch_size: float = 1024.0
     lr_warmup_pct: float = 0.1
     final_lr_ratio: float = 1e-3
     lr_mults: dict[str, float] = field(default_factory=lambda: {"patch_embed": 0.2})
     b1: float = 0.9
     b2: float = 0.999
-    wd: float = 0.04
-    wd_end: float | None = 0.2
+    wd: float = 0.25
+    wd_end: float | None = 2.5
     no_wd_1d: bool = True
     no_wd_params: list[str] = field(
         default_factory=lambda: ["cls_token", "register_tokens", "mask_token"],

@@ -90,9 +90,9 @@ class DINOv3Config(ModelConfig):
     rope_base: float = 100.0
     rope_shift: float | None = None
     rope_jitter: float | None = None
-    rope_rescale: float | None = 2.0
+    rope_rescale: float | None = None
     # teacher, always used (optimization: see the `dinov3_pretrain` optimizer config)
-    ema_momentum: float | None = 0.994
+    ema_momentum: float | None = 0.996
     ema_momentum_end: float | None = 1.0
 
     augment: DINOv3AugmentConfig = field(default_factory=DINOv3AugmentConfig)
