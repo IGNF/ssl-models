@@ -12,7 +12,7 @@ from pytorch_lightning import LightningModule
 from torch import Tensor, nn
 from torchmetrics import MeanMetric
 
-from ssl_models.conf.augment import AugmentConfig
+from ssl_models.conf.augment import AugmentConfig, DINOv3AugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.layers.overlay import (
     create_overlay,
@@ -30,7 +30,9 @@ RGB_BANDS = 3
 class LitBase(LightningModule, ABC):
     """Lightning base module."""
 
-    def __init__(self, dataset: DatasetConfig, augment: AugmentConfig) -> None:
+    def __init__(
+        self, dataset: DatasetConfig, augment: AugmentConfig | DINOv3AugmentConfig
+    ) -> None:
         super().__init__()
         self.dataset = dataset
 

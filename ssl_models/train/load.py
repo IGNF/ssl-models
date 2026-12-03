@@ -6,14 +6,15 @@ from hydra_zen import instantiate
 from omegaconf import OmegaConf
 
 from ssl_models.conf.dataset.utils import DatasetConfig
-from ssl_models.conf.model import BaselineConfig, MAEConfig
+from ssl_models.conf.model import BaselineConfig, DINOv3Config, MAEConfig
 from ssl_models.train.lit_base import LitBase
 from ssl_models.train.lit_baseline import LitBaseline
+from ssl_models.train.lit_dino import LitDINOv3
 from ssl_models.train.lit_mae import LitMAE
 
 
 def build_module(
-    model: MAEConfig | BaselineConfig,
+    model: MAEConfig | DINOv3Config | BaselineConfig,
     dataset: DatasetConfig,
     ckpt_path: str | Path | None = None,
 ) -> LitBase:
@@ -26,6 +27,14 @@ def build_module(
     match model:
         case MAEConfig():
             module_class = LitMAE
+            kwargs = {
+                "dataset": dataset,
+                "augment": model.augment,
+                "mask": model.mask,
+                "loss": model.loss,
+            }
+        case DINOv3Config():
+            module_class = LitDINOv3
             kwargs = {
                 "dataset": dataset,
                 "augment": model.augment,
@@ -57,7 +66,8 @@ def build_module(
 def load_module(ckpt_path: str | Path) -> LitBase:
     """Reload a trained module from a checkpoint, using its run's resolved config.
 
-    The bare torch model is `load_module(path).model` (and its EMA `.ema_model`).
+    The bare torch model is `load_module(path).model` (and its EMA `.ema_model`,
+    the teacher for DINOv3).
     """
     ckpt_path = Path(ckpt_path)
     cfg = OmegaConf.load(ckpt_path.parent.parent / ".hydra" / "config_resolved.yaml")

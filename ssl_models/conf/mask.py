@@ -1,6 +1,6 @@
 """Mask conf."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -14,3 +14,17 @@ class MAEMaskConfig:
     mask_dates: float | None = 0.25
     mask_loc: float | None = 0.25
 
+
+@dataclass
+class DINOv3MaskConfig:
+    """iBOT masking and per-view drop of modalities / dates.
+
+    See `ssl_models.ssl.dino.DINOv3`.
+    """
+
+    ibot_mask_prob: float = 0.5
+    ibot_mask_ratio: list[float] = field(default_factory=lambda: [0.1, 0.5])
+    ibot_blob_grid: int = 4
+    ibot_mask_shared: float = 1.0
+    view_drop_mod: float | None = 0.25
+    view_drop_dates: float | None = 0.25
