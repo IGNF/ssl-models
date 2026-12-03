@@ -1,152 +1,125 @@
 """MAE module. Adapted from clay foundation model: https://github.com/Clay-foundation/model."""
 
-import copy
+from functools import partial
 from typing import Literal
 
 import torch
 from einops import rearrange
 from torch import Tensor, nn
-from vit_pytorch.vit import Transformer
 
 from ssl_models.conf.dataset.utils import DatasetConfig
-from ssl_models.conf.datasets import DatasetsConfig
-from ssl_models.conf.mask import MaskConfig
-from ssl_models.ssl.mim import BaseMIM
+from ssl_models.conf.mask import MAEMaskConfig
+from ssl_models.layers.embed import Pixelify
+from ssl_models.layers.utils import shuffle_enc_to_dec
+from ssl_models.layers.vit import Transformer
+from ssl_models.ssl.base import BaseSSL
 
 
-class MAE(BaseMIM):
-    """Masked Auto Encoder (MAE)."""
+class MAE(BaseSSL):
+    """Masked Auto Encoder (MAE), on top of the token pipeline of `BaseSSL`.
+
+    The masked tokens are dropped before the encoder (`mask`), then the decoder
+    reconstructs the pixels from the encoded tokens and the mask tokens (`unmask`).
+    The encoder (one stack per model name, then an optional shared stack of
+    `inter_depth` blocks) and the decoder are `Transformer` stacks. The encoder
+    and decoder outputs are normalized, as well as the outputs of the stacks per
+    model name before the shared stack if `inter_norm`. The defaults of the
+    backbone options (absolute positions, no CLS tokens or registers, no qkv bias,
+    no LayerScale, no drop path, PyTorch init) match the former `vit_pytorch`
+    implementation, except for the decoder MLP, now sized from `decoder_dim`
+    (formerly from `embed_dim`).
+    """
 
     def __init__(  # noqa: PLR0913
         self,
-        datasets: DatasetsConfig,
-        mask: MaskConfig,
+        dataset: DatasetConfig,
+        mask: MAEMaskConfig,
         fusion_mode: Literal["msgfm", "shared", "monotemp", "mod", "group"],
         inter_depth: int,
-        model: Literal["mae"],
-        num_levels: Literal[1],
         embed_dim: int,
         depth: int,
         heads: int,
-        dim_head: int,
         mlp_ratio: float,
         decoder_dim: int,
         decoder_depth: int,
         decoder_heads: int,
-        decoder_dim_head: int,
         decoder_mlp_ratio: float,
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         fac_abs_enc: float = 1.0,
         fac_date_enc: float = 1.0,
-        **kwargs,  # noqa: ANN003
+        # backbone options
+        norm: Literal["layernorm", "rmsnorm"] = "layernorm",
+        ffn: Literal["mlp", "swiglu"] = "mlp",
+        layerscale_init: float | None = None,
+        drop_path: float = 0.0,
+        qkv_bias: bool = False,
+        inter_norm: bool = True,
+        trunc_normal_init: bool = False,
+        patch_norm: bool = True,
+        pos_enc: Literal["abs", "rope"] = "abs",
+        use_cls: bool = False,
+        num_registers: int = 0,
+        rope_base: float = 100.0,
+        rope_shift: float | None = None,
+        rope_jitter: float | None = None,
+        rope_rescale: float | None = None,
     ) -> None:
-        init_kwargs = {
-            name_arg: val_arg
-            for name_arg, val_arg in locals().items()
-            if name_arg not in ("self", "kwargs", "__class__", "datasets", "mask")
-        }
+        # encoder stacks (uniform drop path rate over all blocks), and decoder
+        # stacks with the same block options
+        transformer = partial(
+            Transformer,
+            norm=norm,
+            ffn=ffn,
+            layerscale_init=layerscale_init,
+            drop_path=drop_path,
+            qkv_bias=qkv_bias,
+            trunc_normal_init=trunc_normal_init,
+        )
         super().__init__(
-            datasets=datasets,
+            dataset=dataset,
             fusion_mode=fusion_mode,
-            model=model,
-            num_levels=num_levels,
             embed_dim=embed_dim,
             decoder_dim=decoder_dim,
+            patch_size={
+                name_mod: mod.patch_size.mae for name_mod, mod in dataset.inputs.items()
+            },
+            transformer=partial(
+                transformer,
+                dim=embed_dim,
+                heads=heads,
+                mlp_ratio=mlp_ratio,
+            ),
+            depth=depth,
+            inter_depth=inter_depth,
+            inter_norm=inter_norm,
             type_head=type_head,
-            interpolate=interpolate,
+            patch_norm=patch_norm,
+            pos_enc=pos_enc,
             fac_abs_enc=fac_abs_enc,
             fac_date_enc=fac_date_enc,
+            use_cls=use_cls,
+            num_registers=num_registers,
+            rope_head_dim=embed_dim // heads,
+            decoder_rope_head_dim=decoder_dim // decoder_heads,
+            rope_base=rope_base,
+            rope_shift=rope_shift,
+            rope_jitter=rope_jitter,
+            rope_rescale=rope_rescale,
         )
-        self.init_kwargs = init_kwargs  # used to export model config
+        self.decoder_dim = decoder_dim
+        self.shuffle_mods = fusion_mode == "msgfm"  # shuffling of modalities
 
-        dict_dataset = {name_dataset: {} for name_dataset in datasets.datasets}
-        self.len_bands = copy.deepcopy(dict_dataset)
-        self.mask_ratio = copy.deepcopy(dict_dataset)
-        self.mask_mod = copy.deepcopy(dict_dataset)
-        self.mask_bands = copy.deepcopy(dict_dataset)
-        self.mask_dates = copy.deepcopy(dict_dataset)
-        self.mask_loc = copy.deepcopy(dict_dataset)
-        self.name_models = []
-
-        for name_dataset, dataset in datasets.datasets.items():
-            self._init_mae_dataset(name_dataset, dataset, mask, fusion_mode)
-
-        self.encoder = nn.ModuleDict(
-            {
-                name_mod: Transformer(
-                    dim=embed_dim,
-                    depth=depth - inter_depth,
-                    heads=heads,
-                    dim_head=dim_head,
-                    mlp_dim=embed_dim * mlp_ratio,
-                )
-                for name_mod in self.name_models
-            },
-        )
-        self.enc_to_dec = nn.ModuleDict(
-            {
-                name_mod: (
-                    nn.Linear(embed_dim, decoder_dim)
-                    if embed_dim != decoder_dim
-                    else nn.Identity()
-                )
-                for name_mod in self.name_models
-            },
-        )
-        self.decoder = nn.ModuleDict(
-            {
-                name_mod: Transformer(
-                    dim=decoder_dim,
-                    depth=decoder_depth,
-                    heads=decoder_heads,
-                    dim_head=decoder_dim_head,
-                    mlp_dim=embed_dim * decoder_mlp_ratio,
-                )
-                for name_mod in self.name_models
-            },
-        )
-        if inter_depth:
-            self.encoder_inter = Transformer(
-                dim=embed_dim,
-                depth=inter_depth,
-                heads=heads,
-                dim_head=dim_head,
-                mlp_dim=embed_dim * mlp_ratio,
-            )
-        else:
-            self.encoder_inter = None
-
-    def _init_mae_dataset(
-        self,
-        name_dataset: str,
-        dataset: DatasetConfig,
-        mask: MaskConfig,
-        fusion_mode: Literal["msgfm", "shared", "monotemp", "mod", "group"],
-    ) -> None:
-        self.len_bands[name_dataset] = {
-            name_mod: 1 if isinstance(mod.bands, int) else len(mod.bands)
-            for name_mod, mod in dataset.inputs.items()
-        }
-
+        # masking parameters
         num_dates_mod, num_dates_group = {}, {}
         for name_mod, name_group in dataset.groups:
-            mod = dataset.inputs[name_mod]
-            num_dates = mod.num_dates * self.len_bands[name_dataset][name_mod]
-            if name_mod not in num_dates_mod:
-                num_dates_mod[name_mod] = 0
-            if name_group not in num_dates_group:
-                num_dates_group[name_group] = 0
-            num_dates_mod[name_mod] += num_dates
-            num_dates_group[name_group] += num_dates
+            num_dates = dataset.inputs[name_mod].num_dates * self.len_bands[name_mod]
+            num_dates_mod[name_mod] = num_dates_mod.get(name_mod, 0) + num_dates
+            num_dates_group[name_group] = num_dates_group.get(name_group, 0) + num_dates
 
+        self.mask_ratio, self.mask_mod = {}, {}
+        self.mask_bands, self.mask_dates, self.mask_loc = {}, {}, {}
         match fusion_mode:
             case "msgfm" | "shared" | "monotemp":
-                self.name_models += (
-                    list(num_dates_mod.keys())
-                    if fusion_mode == "monotemp"
-                    else ["shared"]
-                )
                 for name_mod in num_dates_mod:
                     self.mask_ratio[name_mod] = mask.mask_ratio
                     self.mask_mod[name_mod] = None
@@ -154,11 +127,6 @@ class MAE(BaseMIM):
                     self.mask_dates[name_mod] = None
                     self.mask_loc[name_mod] = None
             case "mod" | "group":
-                self.name_models += (
-                    list(num_dates_group.keys())
-                    if fusion_mode == "group"
-                    else list(num_dates_mod.keys())
-                )
                 for name_mod, name_group in dataset.groups:
                     mod = dataset.inputs[name_mod]
                     if fusion_mode == "group":
@@ -179,9 +147,7 @@ class MAE(BaseMIM):
                         self.mask_mod[name_mod] = None
 
                     self.mask_bands[name_mod] = (
-                        mask.mask_bands
-                        if self.len_bands[name_dataset][name_mod] > 1
-                        else None
+                        mask.mask_bands if self.len_bands[name_mod] > 1 else None
                     )
                     self.mask_dates[name_mod] = (
                         mask.mask_dates if mod.num_dates > 1 else None
@@ -191,43 +157,136 @@ class MAE(BaseMIM):
                 msg = f"Invalid fusion mode {fusion_mode}."
                 raise ValueError(msg)
 
-    def mask_struct(self, x: dict[str, Tensor], name_dataset: str) -> dict[str, Tensor]:
-        """Structural masking of modalities, band groups, dates."""
+        # decoder, with its mask tokens (its position encodings are set in `BaseSSL`)
+        self.enc_to_dec = nn.ModuleDict(
+            {
+                name: (
+                    nn.Linear(embed_dim, decoder_dim)
+                    if embed_dim != decoder_dim
+                    else nn.Identity()
+                )
+                for name in self.name_models
+            },
+        )
+        self.decoder = nn.ModuleDict(
+            {
+                name: transformer(
+                    dim=decoder_dim,
+                    depth=decoder_depth,
+                    heads=decoder_heads,
+                    mlp_ratio=decoder_mlp_ratio,
+                    drop_path=0.0,
+                    final_norm=True,
+                )
+                for name in self.name_models
+            },
+        )
+        self.mask_token = nn.ParameterDict(
+            {
+                name_mod: nn.Parameter(
+                    torch.randn(1, len_bands, 1, 1, decoder_dim),
+                )
+                for name_mod, len_bands in self.len_bands.items()
+            },
+        )
+
+        # pixel reconstruction, shared like the patch embeddings
+        self.embed_to_rec = nn.ModuleDict()
+        for name_mod, mod in dataset.inputs.items():
+            name_embed = self.mod_embed[name_mod]
+            if name_embed not in self.embed_to_rec:
+                self.embed_to_rec[name_embed] = Pixelify(
+                    decoder_dim,
+                    mod.bands,
+                    self.patch_embed[name_embed].patch_size,
+                )
+
+    def mask(
+        self,
+        x: dict[str, Tensor],
+        rope: dict[str, Tensor] | None,
+    ) -> tuple[
+        dict[str, Tensor],
+        dict[str, Tensor] | None,
+        dict[str, Tensor],
+        dict[str, Tensor],
+    ]:
+        """Mask the sequences (in pretraining), keeping the visible tokens only.
+
+        Returns the visible tokens and their RoPE, the decoder mask tokens
+        {group: [B, L, C]}, and the reconstruction masks {group: [B, L, 1]} bool
+        (True = masked).
+        """
+        mask_token = {}
+        for name_mod, x_mod in self.ungroup(x).items():
+            B, _, L, _ = x_mod.shape
+            D = self.dataset.inputs[name_mod].num_dates
+            mask_token[name_mod] = (
+                self.mask_token[name_mod]
+                .expand((B, -1, D, L, -1))  # [B, G, D, L, C]
+                .flatten(1, 2)
+                .to(x_mod.dtype)
+            )
+
+        mask_token = self.group(mask_token)
+
+        mask_rec = self.mask_struct(x)
+
+        x_enc = {}
+        for name_group in x:
+            x_enc[name_group], mask_rec[name_group], batch_indices, unmasked_indices = (
+                self.mask_seq(
+                    x[name_group],
+                    mask_rec[name_group],
+                    name_group,
+                )
+            )
+            if rope is not None:
+                rope[name_group] = rope[name_group][batch_indices, unmasked_indices]
+
+        return x_enc, rope, mask_token, mask_rec
+
+    def mask_struct(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
+        """Structural masking of modalities, band groups, dates and locations.
+
+        Returns {group: [B, L, 1]} bool masks (True = masked first by `mask_seq`).
+        """
         mask_group, mask_mod = {}, {}
         for name_group in x:
             B, L, _ = x[name_group].shape  # noqa: N806
             mask_group[name_group] = torch.ones((B, L, 1), dtype=torch.bool)
             mask_mod[name_group] = torch.ones((B, L, 1), dtype=torch.bool)
 
-        mask_mod = self.ungroup[name_dataset](mask_mod)
+        mask_mod = self.ungroup(mask_mod)
 
         while any(
             mask_group[name_group].all(dim=(1, 2)).any(dim=0)
             for name_group in mask_group
         ):
             mask = {}
-            for name_mod, len_bands in self.len_bands[name_dataset].items():
-                B, D, L, _ = mask_mod[name_mod].shape  # noqa: N806
-                G = len_bands  # noqa: N806
-                mask[name_mod] = torch.zeros(
-                    (B, G, D // G, L),
-                    dtype=torch.bool,
-                )
+            for name_mod, G in self.len_bands.items():
+                B, _, L, _ = mask_mod[name_mod].shape
+                D = self.dataset.inputs[name_mod].num_dates
+                mask[name_mod] = torch.zeros((B, G, D, L, 1), dtype=torch.bool)
                 if self.mask_mod[name_mod]:
-                    mask[name_mod] += torch.rand((B, 1, 1, 1)) < self.mask_mod[name_mod]
+                    mask[name_mod] += (
+                        torch.rand((B, 1, 1, 1, 1)) < self.mask_mod[name_mod]
+                    )
                 if self.mask_bands[name_mod]:
                     mask[name_mod] += (
-                        torch.rand((B, G, 1, 1)) < self.mask_bands[name_mod]
+                        torch.rand((B, G, 1, 1, 1)) < self.mask_bands[name_mod]
                     )
                 if self.mask_dates[name_mod]:
                     mask[name_mod] += (
-                        torch.rand((B, 1, D // G, 1)) < self.mask_dates[name_mod]
+                        torch.rand((B, 1, D, 1, 1)) < self.mask_dates[name_mod]
                     )
                 if self.mask_loc[name_mod]:
-                    mask[name_mod] += torch.rand((B, 1, 1, L)) < self.mask_loc[name_mod]
-                mask[name_mod] = mask[name_mod].reshape((B, D, L, 1))
+                    mask[name_mod] += (
+                        torch.rand((B, 1, 1, L, 1)) < self.mask_loc[name_mod]
+                    )
+                mask[name_mod] = mask[name_mod].flatten(1, 2)
 
-            mask = self.group[name_dataset](mask)
+            mask = self.group(mask)
 
             for name_group in mask_group:
                 mask_group[name_group] = torch.where(
@@ -244,17 +303,20 @@ class MAE(BaseMIM):
     def mask_seq(
         self,
         x: Tensor,
-        mask_token: Tensor,
         mask_rec: Tensor,
         name_group: str,
-    ) -> tuple[Tensor, Tensor, None, Tensor]:
-        """Mask sequence."""
-        B, L, _ = x.shape  # noqa: N806
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Mask a sequence, keeping the visible tokens only.
+
+        Returns the visible tokens, the reconstruction mask [B, L, 1] (True = masked),
+        and the batch and token indices of the visible tokens.
+        """
+        B, L, _ = x.shape
 
         # sample masked tokens
-        noise = torch.rand((B, L), device=x.device)  # [B L]
+        noise = torch.rand((B, L), device=x.device)  # [B, L]
         noise *= 1 - mask_rec.reshape((B, L)).float()
-        random_indices = torch.argsort(noise, dim=-1)  # [B L]
+        random_indices = torch.argsort(noise, dim=-1)  # [B, L]
         reverse_indices = torch.argsort(random_indices, dim=-1)
 
         num_masked_patches = round(
@@ -271,55 +333,123 @@ class MAE(BaseMIM):
 
         # encode only unmasked tokens
         batch_indices = rearrange(torch.arange(B, device=x.device), "b -> b 1")
-        masked_indices, _ = random_indices[:, :num_masked_patches].sort(dim=1)
         unmasked_indices, _ = random_indices[:, num_masked_patches:].sort(dim=1)
+        x_enc = x[batch_indices, unmasked_indices, :]  # [B, (1 - mask_ratio) * L, C]
 
-        x_enc = x[batch_indices, unmasked_indices, :]  # [B L:(1 - mask_ratio) C]
-        mask_token = mask_token[batch_indices, masked_indices, :]  # [B L: mask_ratio C]
+        return x_enc, mask_rec, batch_indices, unmasked_indices
 
-        return x_enc, mask_token, None, mask_rec
-
-    def unmask_seq(self, x: Tensor, mask_token: Tensor, mask_rec: Tensor) -> Tensor:
-        """Unmask sequence, filling with mask token."""
-        B, L_enc, C = x.shape  # noqa: N806
-        _, L, _ = mask_rec.shape  # noqa: N806
-
-        # find masked and unmasked tokens
-        mask_rec = mask_rec.float()
-        mask_rec = mask_rec.squeeze(dim=2)
-        mask_rec = mask_rec.argsort(dim=1, descending=True)
-        masked_indices, unmasked_indices = torch.split(
-            mask_rec,
-            [L - L_enc, L_enc],
-            dim=1,
-        )
-        unmasked_indices, _ = unmasked_indices.sort(dim=1)
-
-        # collate encoded patches and mask tokens
-        batch_indices = rearrange(torch.arange(B, device=x.device), "b -> b 1")
-        x_dec = torch.zeros((B, L, C), dtype=x.dtype, device=x.device)
-        x_dec[batch_indices, masked_indices, :] = mask_token.to(x.dtype)
-        x_dec[batch_indices, unmasked_indices, :] = x
-        return x_dec
-
-    def encode(
+    def unmask(
         self,
         x: dict[str, Tensor],
-        mask_attn: dict[str, None],  # noqa: ARG002
+        mask_token: dict[str, Tensor],
+        mask_rec: dict[str, Tensor],
     ) -> dict[str, Tensor]:
-        """Apply MAE encoder."""
-        x = self.encode_or_decode(x, model=self.encoder)
-        if self.encoder_inter:
-            x = self.encode_or_decode_all(x, model=self.encoder_inter)
-        return x
+        """Unmask the sequences: the encoded tokens x at the visible positions, the
+        mask tokens at the masked ones."""
+        x_dec = {}
+        for name_group in x:
+            x_dec[name_group] = (
+                mask_token[name_group]
+                .to(x[name_group].dtype)
+                .masked_scatter(~mask_rec[name_group], x[name_group])
+            )
+        return x_dec
+
+    def shuffle_enc_to_dec(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
+        """Shuffle modalities and dates."""
+        if not self.shuffle_mods:
+            return x
+
+        x_dec = self.ungroup(x)
+
+        x_dec = shuffle_enc_to_dec(x_dec)
+
+        return self.group(x_dec)
 
     def encoder_to_decoder(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
         """Apply MAE encoder-to-decoder."""
-        return self.encode_or_decode(x, model=self.enc_to_dec)
+        x_dec = {}
+        for name_group in x:
+            model_group = (
+                self.enc_to_dec[name_group]
+                if name_group in self.enc_to_dec
+                else self.enc_to_dec["shared"]
+            )
+            x_dec[name_group] = model_group(x[name_group])
 
-    def decode(self, x: dict[str, Tensor]) -> dict[str, Tensor]:
-        """Apply MAE decoder."""
-        return self.encode_or_decode(x, model=self.decoder)
+        return x_dec
+
+    def decode(
+        self,
+        x: dict[str, Tensor],
+        rope: dict[str, Tensor] | None,
+    ) -> dict[str, Tensor]:
+        """Apply MAE decoder (with RoPE, if any, all tokens attended)."""
+        return self.encode_or_decode(x, rope, None, model=self.decoder)
+
+    def rec_pixels(
+        self,
+        x_dec: dict[str, Tensor],
+        mask_rec: dict[str, Tensor],
+    ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
+        """Reconstruct pixels from embeddings."""
+        x_dec = self.ungroup(x_dec)
+        mask_rec = self.ungroup(mask_rec)
+
+        pixels_rec = {}
+        for name_mod in x_dec:
+            name_embed = self.mod_embed[name_mod]
+            pixels_rec[name_mod], mask_rec[name_mod] = self.embed_to_rec[name_embed](
+                x_dec[name_mod],
+                mask_rec[name_mod],
+            )
+        return pixels_rec, mask_rec
+
+    def forward(
+        self,
+        batch: dict[str, Tensor],
+        ssl_phase: Literal["pretrain", "probe", "finetune"],
+    ) -> dict[str, dict[str, Tensor]]:
+        """Forward pass for MAE module.
+
+        Returns:
+            In pretraining, "pixels_rec": the reconstructed pixels and
+            "mask_rec": the reconstruction masks (True = masked pixel, on which the
+            loss is computed), {modality: [B, D, C, H, W]}. In probing / finetuning,
+            "logits": the logits of the heads.
+
+        """
+        x_enc, x_cls = self.embed(batch)
+        x_enc, x_cls = self.add_enc_encodings(x_enc, x_cls, batch)
+        rope_enc, rope_cls = self.add_enc_rope(x_enc, x_cls)
+
+        if ssl_phase == "pretrain":
+            x_enc, rope_enc, mask_token, mask_rec = self.mask(
+                x_enc,
+                rope_enc,
+            )
+            x_enc, x_cls = self.encode(x_enc, x_cls, rope_enc, rope_cls, None)
+
+            x_dec = self.shuffle_enc_to_dec(x_enc)
+            x_dec = self.encoder_to_decoder(x_dec)
+            x_dec = self.unmask(x_dec, mask_token, mask_rec)
+            x_dec = self.add_dec_encodings(x_dec, batch)
+            rope_dec = self.add_dec_rope(x_dec)
+            x_dec = self.decode(x_dec, rope_dec)
+            pixels_rec, mask_rec = self.rec_pixels(x_dec, mask_rec)
+
+            return {
+                "mask_rec": mask_rec,
+                "pixels_rec": pixels_rec,
+            }
+
+        elif ssl_phase in ("probe", "finetune"):
+            x_enc, x_cls = self.encode(x_enc, x_cls, rope_enc, rope_cls, None)
+            logits = self.compute_logits(x_enc, x_cls, ssl_phase=ssl_phase)
+
+            return {
+                "logits": logits,
+            }
 
 
 def mae_tiny(**kwargs) -> MAE:  # noqa: ANN003
@@ -328,12 +458,10 @@ def mae_tiny(**kwargs) -> MAE:  # noqa: ANN003
         "embed_dim": 192,
         "depth": 12,
         "heads": 3,
-        "dim_head": 64,
         "mlp_ratio": 2,
         "decoder_dim": 512,
         "decoder_depth": 1,
         "decoder_heads": 16,
-        "decoder_dim_head": 32,
         "decoder_mlp_ratio": 4,
     }
     args.update(kwargs)
@@ -346,12 +474,10 @@ def mae_small(**kwargs) -> MAE:  # noqa: ANN003
         "embed_dim": 384,
         "depth": 12,
         "heads": 6,
-        "dim_head": 64,
         "mlp_ratio": 2,
         "decoder_dim": 512,
         "decoder_depth": 2,
         "decoder_heads": 16,
-        "decoder_dim_head": 32,
         "decoder_mlp_ratio": 4,
     }
     args.update(kwargs)
@@ -364,12 +490,10 @@ def mae_medium(**kwargs) -> MAE:  # noqa: ANN003
         "embed_dim": 768,
         "depth": 12,
         "heads": 12,
-        "dim_head": 64,
         "mlp_ratio": 4,
         "decoder_dim": 512,
         "decoder_depth": 3,
         "decoder_heads": 16,
-        "decoder_dim_head": 32,
         "decoder_mlp_ratio": 4,
     }
     args.update(kwargs)
@@ -382,12 +506,10 @@ def mae_large(**kwargs) -> MAE:  # noqa: ANN003
         "embed_dim": 1024,
         "depth": 24,
         "heads": 16,
-        "dim_head": 64,
         "mlp_ratio": 4,
         "decoder_dim": 512,
         "decoder_depth": 4,
         "decoder_heads": 16,
-        "decoder_dim_head": 32,
         "decoder_mlp_ratio": 4,
     }
     args.update(kwargs)

@@ -12,23 +12,22 @@ from einops import rearrange
 from torch import Tensor, einsum, nn
 from torch.nn import Module
 
-from ssl_models.baselines.base import BaseModule
-from ssl_models.conf.datasets import DatasetsConfig
+from ssl_models.baselines.base import BaseBaseline
+from ssl_models.conf.dataset.utils import DatasetConfig
 
 
-class CROMABaseline(BaseModule):
+class CROMABaseline(BaseBaseline):
     """Baseline model based on CROMA."""
 
     def __init__(
         self,
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
         backbone_size: Literal["base", "large"],
         freeze: bool = False,
         pretrained_path: str | None = None,
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         fusion_mode: Literal["late-croma", "inter-croma"] = "inter-croma",
-        add_date_enc: bool = True,
+        use_date_enc: bool = True,
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         keep_norm: bool = True,
@@ -38,7 +37,7 @@ class CROMABaseline(BaseModule):
 
         Parameters
         ----------
-        datasets: DatasetsConfig
+        dataset: DatasetConfig
             The dataset config used in the probing/finetuning phase.
         backbone_size: str
             Backbone size to use. To choose in "base", "large".
@@ -48,11 +47,9 @@ class CROMABaseline(BaseModule):
             Path to the location of the pretrained weights.
         type_head: str
             Segmentation head to use. Either "linear" or "attentive".
-        interpolate: str
-            Interpolation used in the image resizing before patchification.
         fusion_mode: str
             Fusion strategy. Either "late-croma" or "inter-croma".
-        add_date_enc: bool
+        use_date_enc: bool
             Whether to add date encodings to the embeddings.
         fac_date_enc: float
             Factor used to compute the date encodings.
@@ -64,15 +61,14 @@ class CROMABaseline(BaseModule):
             Arguments to pass to `BaseModel` constructor.
 
         """
-        self.dataset = datasets.dataset
+        self.dataset = dataset
         self.backbone_size = backbone_size
         self.freeze = freeze
         self.type_head = type_head
-        self.interpolate = interpolate
         self.fusion_mode = fusion_mode
 
         self.pretrained_path = pretrained_path
-        self.add_date_enc = add_date_enc
+        self.use_date_enc = use_date_enc
         self.fac_date_enc = fac_date_enc
         self.date_dim = date_dim
         self.keep_norm = keep_norm
@@ -95,13 +91,12 @@ class CROMABaseline(BaseModule):
         self.image_size = self._check_image_size()
 
         super().__init__(
-            datasets,
+            dataset,
             self.fusion_mode,
             self.patch_size,
             self.encoder_dim,
             self.type_head,
-            self.interpolate,
-            self.add_date_enc,
+            self.use_date_enc,
             self.fac_date_enc,
             self.date_dim,
             self.keep_norm,
@@ -245,11 +240,11 @@ class CROMABaseline(BaseModule):
         return torch.cat((tensor_to_expand, s), dim=1)
 
     def _ungroup_s1(self, outputs: Tensor) -> tuple[Tensor, Tensor]:
-        n_asc, n_des = self.num_dates["s1_asc"], self.num_dates["s1_des"]
-        outputs = outputs.unflatten(0, (-1, n_asc + n_des))
+        num_asc, num_des = self.num_dates["s1_asc"], self.num_dates["s1_des"]
+        outputs = outputs.unflatten(0, (-1, num_asc + num_des))
         x_s1 = {}
-        x_s1["s1_asc"] = outputs[:, :n_asc]
-        x_s1["s1_des"] = outputs[:, n_asc : n_asc + n_des]
+        x_s1["s1_asc"] = outputs[:, :num_asc]
+        x_s1["s1_des"] = outputs[:, num_asc : num_asc + num_des]
         x_s1 = self.group(x_s1)
 
         return x_s1["s1_asc"], x_s1["s1_des"]
@@ -257,34 +252,23 @@ class CROMABaseline(BaseModule):
     def forward(
         self,
         batch: dict[str, Tensor],
-        name_dataset: str,  # noqa: ARG002
         ssl_phase: Literal["pretrain", "probe", "finetune"],  # noqa: ARG002
-    ) -> tuple[
-        dict[str, Tensor] | None,
-        None,
-        None,
-        dict[str, Tensor] | None,
-        dict[str, Tensor] | None,
-    ]:
-        """CROMA forward pass.
+    ) -> dict[str, dict[str, Tensor]]:
+        """CROMA logits of the heads (probing / finetuning).
 
         Parameters
         ----------
         batch: dict
             Dictionary containing the data.
-        name_dataset: str
-            Dataset name (unused, kept for compatibility with MIM modules).
         ssl_phase: str
             SSL phase (pretrain, probe, finetune). Only probing and finetuning
             are needed for baselines.
 
         Returns
         -------
-        tuple: CROMA's outputs.
+        dict: "logits", the logits of the heads, per target.
 
         """
-        batch = self.resize_and_rescale(batch)
-
         batch["s1"] = torch.concat((batch["s1_asc"], batch["s1_des"]), dim=1)
 
         group_batch = self.group(batch)
@@ -304,7 +288,7 @@ class CROMABaseline(BaseModule):
         if self.fusion_mode == "inter-croma":
             x_enc["joint"] = output_croma["joint_encodings"]
 
-        if self.add_date_enc:
+        if self.use_date_enc:
             dates = {}
             for name_mod in self.dataset.inputs:
                 dates[name_mod] = batch[f"{name_mod}_dates"]
@@ -313,7 +297,7 @@ class CROMABaseline(BaseModule):
             x_enc = self._add_date_encodings(x_enc, dates, ref_date)
 
         logits = self.compute_logits(x_enc)
-        return batch, None, None, x_enc, logits
+        return {"logits": logits}
 
 
 # The following lines are adapted from https://github.com/antofuller/CROMA
