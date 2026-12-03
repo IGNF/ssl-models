@@ -3,7 +3,6 @@
 Model from https://arxiv.org/abs/2403.15356.
 """
 
-from abc import ABC
 from functools import partial
 from typing import Literal
 
@@ -14,24 +13,23 @@ from torch import Tensor, nn
 from torch.nn import Identity, Module, ModuleDict, Parameter, ParameterDict, init
 from torchgeo.models import DOFABase16_Weights, DOFALarge16_Weights
 
-from ssl_models.baselines.base import BaseModule
+from ssl_models.baselines.base import BaseBaseline
 from ssl_models.baselines.utils import filter_dict, interpolate_pos_encoding
-from ssl_models.conf.datasets import DatasetsConfig
+from ssl_models.conf.dataset.utils import DatasetConfig
 
 
-class DOFABaseline(BaseModule, ABC):
+class DOFABaseline(BaseBaseline):
     """Baseline model based on DOFA."""
 
     def __init__(
         self,
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
         backbone_size: Literal["base", "large"],
         freeze: bool = False,
         pretrained_path: str | None = None,
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         fusion_mode: Literal["shared", "monotemp"] = "shared",
-        add_date_enc: bool = True,
+        use_date_enc: bool = True,
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         keep_norm: bool = True,
@@ -41,7 +39,7 @@ class DOFABaseline(BaseModule, ABC):
 
         Parameters
         ----------
-        datasets: DatasetsConfig
+        dataset: DatasetConfig
             The dataset config used in the probing/finetuning phase.
         backbone_size: str
             Backbone size to use. To choose in "base", "large".
@@ -51,11 +49,9 @@ class DOFABaseline(BaseModule, ABC):
             Path to the location of the pretrained weights.
         type_head: str
             Segmentation head to use. Either "linear" or "attentive".
-        interpolate: str
-            Interpolation used in the image resizing before patchification.
         fusion_mode: str
             Fusion strategy. Either "shared" or "monotemp".
-        add_date_enc: bool
+        use_date_enc: bool
             Whether to add the date encodings to the embeddings.
         fac_date_enc: float
             Factor used to compute the date encodings.
@@ -67,8 +63,7 @@ class DOFABaseline(BaseModule, ABC):
             Arguments to pass to `BaseModel` constructor.
 
         """
-        self.dataset = datasets.dataset
-        self.interpolate = interpolate
+        self.dataset = dataset
         self.backbone_size = backbone_size
         self.freeze = freeze
 
@@ -104,7 +99,7 @@ class DOFABaseline(BaseModule, ABC):
         self.norm_layer = partial(nn.LayerNorm, eps=1e-6)
         self.type_head = type_head
         self.fusion_mode = fusion_mode
-        self.add_date_enc = add_date_enc
+        self.use_date_enc = use_date_enc
         self.fac_date_enc = fac_date_enc
         self.date_dim = date_dim
         self.keep_norm = keep_norm
@@ -131,13 +126,12 @@ class DOFABaseline(BaseModule, ABC):
         }
 
         super().__init__(
-            datasets,
+            dataset,
             self.fusion_mode,
             self.patch_size,
             self.embed_dim,
             self.type_head,
-            self.interpolate,
-            self.add_date_enc,
+            self.use_date_enc,
             self.fac_date_enc,
             self.date_dim,
             self.keep_norm,
@@ -348,34 +342,23 @@ class DOFABaseline(BaseModule, ABC):
     def forward(
         self,
         batch: dict[str, Tensor],
-        name_dataset: str,  # noqa: ARG002
         ssl_phase: Literal["pretrain", "probe", "finetune"],  # noqa: ARG002
-    ) -> tuple[
-        dict[str, Tensor] | None,
-        None,
-        None,
-        dict[str, Tensor] | None,
-        dict[str, Tensor] | None,
-    ]:
-        """DOFA forward pass.
+    ) -> dict[str, dict[str, Tensor]]:
+        """DOFA logits of the heads (probing / finetuning).
 
         Parameters
         ----------
         batch: dict
             Dictionary containing the data.
-        name_dataset: str
-            Dataset name (unused, kept for compatibility with MIM modules).
         ssl_phase: str
             SSL phase (pretrain, probe, finetune). Only probing and finetuning
             are needed for baselines.
 
         Returns
         -------
-        tuple: DOFA's outputs.
+        dict: "logits", the logits of the heads, per target.
 
         """
-        batch = self.resize_and_rescale(batch)
-
         group_batch = self.group(batch)
 
         x_enc, dates = {}, {}
@@ -416,12 +399,12 @@ class DOFABaseline(BaseModule, ABC):
             x_enc[name_mod] = x_mod
             dates[name_mod] = batch[f"{name_mod}_dates"]
 
-        if self.add_date_enc:
+        if self.use_date_enc:
             ref_date = batch["ref_date"]
             x_enc = self._add_date_encodings(x_enc, dates, ref_date)
 
         logits = self.compute_logits(x_enc)
-        return batch, None, None, x_enc, logits
+        return {"logits": logits}
 
 
 # Copyright (c) Microsoft Corporation. All rights reserved.

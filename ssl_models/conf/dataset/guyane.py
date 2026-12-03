@@ -2,16 +2,17 @@
 
 from dataclasses import dataclass, field
 
+from hydra_zen import store
+
 from ssl_models.conf.dataset.utils import (
     DatasetConfig,
     InputRasterConfig,
     PatchSizeConfig,
-    register_dataset,
 )
 from ssl_models.dataset.guyane import GuyaneDataset
 
 
-@register_dataset("guyane")
+@store(group="dataset", name="guyane")
 @dataclass
 class GuyaneConfig(DatasetConfig):  # noqa: D101
     rel_dir: str = "guyane_pretrain"
@@ -41,7 +42,7 @@ class GuyaneConfig(DatasetConfig):  # noqa: D101
     s2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=100,
-            patch_size=PatchSizeConfig(mae=5, mixmae=20),
+            patch_size=PatchSizeConfig(mae=5),
             bands=10,
             norm_bands=[4, 4, 2],
             num_dates=4,
@@ -52,7 +53,7 @@ class GuyaneConfig(DatasetConfig):  # noqa: D101
     alos2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=40,
-            patch_size=PatchSizeConfig(mae=2, mixmae=8),
+            patch_size=PatchSizeConfig(mae=2),
             bands=2,
             norm_bands=[1, 1],
             num_dates=1,

@@ -1,6 +1,5 @@
 """Baseline Lightning Module."""
 
-import copy
 from typing import Literal
 
 import torch
@@ -11,43 +10,45 @@ from ssl_models.baselines.dofa import DOFABaseline
 from ssl_models.baselines.prithvi import PrithviBaseline
 from ssl_models.baselines.satmae import SatMAEBaseline
 from ssl_models.baselines.terramind import TerramindBaseline
-from ssl_models.conf.datasets import DatasetsConfig
-from ssl_models.train.base import BaseModule
+from ssl_models.conf.augment import AugmentConfig
+from ssl_models.conf.dataset.utils import DatasetConfig
+from ssl_models.train.lit_base import LitBase
 
 torch.set_float32_matmul_precision(precision="medium")
 
 
-class BaselineModule(BaseModule):
+class LitBaseline(LitBase):
     """Baseline module for fine-tuning."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         # shared args
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
+        augment: AugmentConfig | None,
         model: Literal["dinov2", "dofa", "croma", "prithvi", "satmae", "terramind"],
         fusion_mode: Literal["shared", "monotemp", "mod", "late-croma", "inter-croma"],
         model_size: Literal["small", "base", "large"],
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         weight_source: str = "imagenat",
         pretrained_path: str | None = None,
         freeze: bool = False,
         use_ema: bool = False,
+        ema_momentum: float | None = None,
+        ema_momentum_end: float | None = None,
         keep_norm: bool = True,
-        add_date_enc: bool = True,
+        use_date_enc: bool = True,
         **kwargs,  # noqa: ANN003
     ) -> None:
-        super().__init__(datasets)
+        super().__init__(dataset=dataset, augment=augment)
 
         model_args = {
-            "datasets": datasets,
+            "dataset": dataset,
             "fusion_mode": fusion_mode,
             "backbone_size": model_size,
             "freeze": freeze,
             "pretrained_path": pretrained_path,
             "type_head": type_head,
-            "interpolate": interpolate,
-            "add_date_enc": add_date_enc,
+            "use_date_enc": use_date_enc,
             "keep_norm": keep_norm,
         }
         match model:
@@ -89,64 +90,17 @@ class BaselineModule(BaseModule):
                 model_args = {**model_args, "version": kwargs.get("version", "v2")}
                 self.model = TerramindBaseline(**model_args)
 
-        if use_ema:
-            self.ema_model = copy.deepcopy(self.model).to("cpu")
-            for param in self.ema_model.parameters():
-                param.requires_grad = False
-        else:
-            self.ema_model = None
-
-        self.dataset = datasets.dataset
-        self.tb_logger = None
-        self.save_hyperparameters(ignore=["datasets"])
-
-    def configure_optimizers(self) -> dict:
-        """Configure optimizer."""
-        total_steps = self.trainer.estimated_stepping_batches
-        total_batch_size = (
-            self.trainer.train_dataloader.batch_size
-            * self.trainer.accumulate_grad_batches
-            * self.trainer.num_nodes
-            * self.trainer.num_devices
-            / 3.0  # remain iso with existing runs on Jean Zellou
+        self.init_ema(
+            use_ema=use_ema,
+            ema_momentum=ema_momentum,
+            ema_momentum_end=ema_momentum_end,
         )
 
-        lr = (
-            # use sqrt scaling rule with Adam
-            self.trainer.base_lr * total_batch_size**0.5
-        )
-        match self.trainer.lw_decay:
-            case None:
-                grouped_params = self.model.parameters()
-                max_lr = lr
-            case _:
-                grouped_params = self.model.grouped_parameters(
-                    lr,
-                    rate_decay=self.trainer.lw_decay,
-                )
+        self.save_hyperparameters(ignore=["dataset", "augment"])
 
-                max_lr = [param["lr"] for param in grouped_params]
-
-        optimizer = torch.optim.AdamW(
-            grouped_params,
-            lr=lr,
-            weight_decay=self.trainer.wd,
-            betas=(self.trainer.b1, self.trainer.b2),
-        )
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=max_lr,
-            total_steps=total_steps,
-            pct_start=0.2,
-            cycle_momentum=False,
-            div_factor=1000,
-            final_div_factor=self.trainer.final_factor / 1000.0,
-        )
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {
-                "scheduler": scheduler,
-                "interval": "step",
-                "name": f"{self.trainer.ssl_phase}_AdamW_lr",
-            },
-        }
+    def base_param_groups(self, lr: float) -> list[dict]:
+        """Param groups with layer-wise lr decay, if `lw_decay` is set."""
+        lw_decay = self.trainer.opt.lw_decay
+        if lw_decay is None:
+            return super().base_param_groups(lr)
+        return self.model.grouped_parameters(lr, rate_decay=lw_decay)

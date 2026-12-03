@@ -1,20 +1,19 @@
 """Module for experiment runs."""
 
+from dataclasses import asdict
 from functools import partial
 
 from clearml import Task
 
 from ssl_models import LOGGER
 from ssl_models.conf.data import DataConfig
-from ssl_models.conf.datasets import DatasetsConfig
-from ssl_models.conf.mask import MaskConfig
-from ssl_models.conf.model import BaselineConfig, ModelConfig
+from ssl_models.conf.dataset.utils import DatasetConfig
+from ssl_models.conf.model import BaselineConfig, MAEConfig
 from ssl_models.conf.opt import OptFinetuneConfig, OptPretrainConfig, OptProbeConfig
 from ssl_models.conf.run import RunConfig
 from ssl_models.conf.trainer import TrainerConfig
-from ssl_models.train.baseline import BaselineModule
 from ssl_models.train.data import SSLDataModule
-from ssl_models.train.model import SSLModule
+from ssl_models.train.load import build_module
 from ssl_models.train.trainer import SSLTrainer
 
 
@@ -23,20 +22,14 @@ def run_experiment(
     opt_pretrain: OptPretrainConfig,
     opt_probe: OptProbeConfig,
     opt_finetune: OptFinetuneConfig,
-    datasets: DatasetsConfig,
+    dataset: DatasetConfig,
     data: DataConfig,
-    mask: MaskConfig,
-    model: ModelConfig | BaselineConfig,
+    model: MAEConfig | BaselineConfig,
     trainer: TrainerConfig,
 ) -> None:
     """Run experiment, with arguments set up using hydra zen."""
     trainer_partial = partial(SSLTrainer, run=run, **vars(trainer))
-    data_partial = partial(SSLDataModule, datasets=datasets, **vars(data))
-
-    if isinstance(model, BaselineConfig):
-        model_partial = partial(BaselineModule, datasets=datasets, **vars(model))
-    else:
-        model_partial = partial(SSLModule, datasets=datasets, mask=mask, **vars(model))
+    data_partial = partial(SSLDataModule, dataset=dataset, **vars(data))
 
     if (
         run.use_clearml
@@ -48,10 +41,9 @@ def run_experiment(
             "opt_pretrain": vars(opt_pretrain),
             "opt_probe": vars(opt_probe),
             "opt_finetune": vars(opt_finetune),
-            "datasets": vars(datasets),
+            "dataset": asdict(dataset),
             "data": vars(data),
-            "mask": vars(mask),
-            "model": vars(model),
+            "model": asdict(model),
             "trainer": vars(trainer),
         }
         if run.clearml_offline_mode:
@@ -63,16 +55,7 @@ def run_experiment(
         )
         task.set_parameters_as_dict(config)
 
-    if run.load_ckpt_path:
-        model = SSLModule.load_from_checkpoint(
-            run.load_ckpt_path,
-            map_location=lambda storage, _: storage,
-            strict=False,
-            datasets=datasets,
-            mask=mask,
-        )
-    else:
-        model = model_partial()
+    module = build_module(model, dataset, ckpt_path=run.load_ckpt_path)
 
     if (
         opt_pretrain.epochs > 0
@@ -86,7 +69,7 @@ def run_experiment(
             opt=opt_pretrain,
         )
         trainer_pretrain.fit_and_test(
-            model=model,
+            model=module,
             datamodule=data_pretrain,
             ckpt_path=run.fit_ckpt_path,
         )
@@ -107,7 +90,7 @@ def run_experiment(
             opt=opt_probe,
         )
         trainer_probe.fit_and_test(
-            model=model,
+            model=module,
             datamodule=data_probe,
             ckpt_path=run.fit_ckpt_path,
         )
@@ -120,7 +103,7 @@ def run_experiment(
             opt=opt_finetune,
         )
         trainer_finetune.fit_and_test(
-            model=model,
+            model=module,
             datamodule=data_finetune,
             ckpt_path=run.fit_ckpt_path,
         )
