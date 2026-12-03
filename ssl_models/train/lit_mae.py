@@ -154,6 +154,14 @@ class LitMAE(LitBase):
 
         self.save_hyperparameters(ignore=["dataset", "augment", "mask", "loss"])
 
+    def select_probe(self, batch: dict[str, Tensor]) -> dict[str, Tensor]:
+        """Samples probed in pretraining: one in `probe_every_n_samples` of the
+        batch (at least the first one)."""
+        return {
+            name_mod: batch[name_mod][:: self.trainer.probe_every_n_samples]
+            for name_mod in batch
+        }
+
     def compute_logs_rec(
         self,
         batch: dict[str, Tensor],
@@ -284,7 +292,11 @@ class LitMAE(LitBase):
         batch: dict[str, Tensor],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Pretraining step. Outside of training, the EMA model (if any) is used."""
+        """Pretraining step.
+
+        The heads probe a separate pass without masking, on a subset of the batch
+        (see `select_probe`). Outside of training, the EMA model (if any) is used.
+        """
         if stage != "train" and self.ema_model is not None:
             model = self.ema_model
         else:
@@ -292,8 +304,14 @@ class LitMAE(LitBase):
 
         outputs = model(batch, ssl_phase="pretrain")
 
+        batch_probe = self.select_probe(batch)
+        outputs_probe = model(batch_probe, ssl_phase="probe")
+
         loss_rec = self.compute_loss_rec(
             batch, outputs["pixels_rec"], outputs["mask_rec"], stage=stage
+        )
+        loss_pred = self.compute_loss_pred(
+            batch_probe, outputs_probe["logits"], stage=stage
         )
 
         log_inputs, log_preds, log_targets = self.compute_logs_rec(
@@ -305,8 +323,9 @@ class LitMAE(LitBase):
         )
 
         return {
-            "loss": loss_rec,
+            "loss": loss_rec + loss_pred,
             "loss_rec": loss_rec,
+            "loss_pred": loss_pred,
             "log_inputs": log_inputs,
             "log_preds": log_preds,
             "log_targets": log_targets,

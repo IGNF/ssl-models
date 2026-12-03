@@ -241,6 +241,8 @@ class LitDINOv3(LitBase):
         """Pretraining step.
 
         Global views are at the keys of the batch, local views at `{key}_local`.
+        The heads probe the global views (on detached features): those of the
+        student in training, those of the teacher otherwise.
         """
         # student: masked global views, local views; teacher (frozen EMA copy, no
         # autograd graph): unmasked global views, with the iBOT head at the masked
@@ -258,6 +260,9 @@ class LitDINOv3(LitBase):
             teacher=True,
             mask_rec=student_global["mask_rec"],
         )
+        logits = (
+            student_global["logits"] if stage == "train" else teacher_global["logits"]
+        )
 
         loss_rec, losses_rec, teacher_stats = self.compute_loss_dino(
             student_global,
@@ -265,6 +270,7 @@ class LitDINOv3(LitBase):
             teacher_global,
             stage=stage,
         )
+        loss_pred = self.compute_loss_pred(batch, logits, stage=stage)
 
         log_inputs, log_preds, log_targets = self.compute_logs_dino(
             batch,
@@ -272,8 +278,9 @@ class LitDINOv3(LitBase):
             stage=stage,
         )
         return {
-            "loss": loss_rec,
+            "loss": loss_rec + loss_pred,
             "loss_rec": loss_rec,
+            "loss_pred": loss_pred,
             "log_inputs": log_inputs,
             "log_preds": log_preds,
             "log_targets": log_targets,

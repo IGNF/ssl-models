@@ -340,7 +340,9 @@ class DINOv3(BaseSSL):
             "ibot_weights": [M] weights of these tokens in the iBOT loss (global
                 views),
             "mask_rec": {group: [B, L, 1]} bool iBOT masks, grouped as the tokens,
-                True = masked kept token (global views).
+                True = masked kept token (global views),
+            "logits": the logits of the heads, on detached features (as in
+                probing).
 
         """
         batch = self.select_view(batch, view=view)
@@ -356,6 +358,8 @@ class DINOv3(BaseSSL):
         x_enc, x_cls = self.encode(x, x_cls, rope, rope_cls, attn_mask)
 
         if ssl_phase == "pretrain":
+            logits = self.compute_logits(x_enc, x_cls, ssl_phase="probe")
+
             cls = self.reduce_cls(x_cls, keep)
             dino = self.dino_head(cls)
             ibot, ibot_weights = self.compute_ibot(x_enc, mask_rec, view=view)
@@ -366,6 +370,7 @@ class DINOv3(BaseSSL):
                 "ibot_weights": ibot_weights,
                 "cls": cls,
                 "mask_rec": mask_rec,
+                "logits": logits,
             }
 
         elif ssl_phase in ("probe", "finetune"):

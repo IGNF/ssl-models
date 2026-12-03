@@ -336,9 +336,10 @@ class LitBase(LightningModule, ABC):
         batch: dict[str, Tensor],
         logits: dict[str, Tensor],
         stage: Literal["train", "val", "test"],
-    ) -> Tensor:
+    ) -> Tensor | int:
         """Compute the prediction loss, summed over the targets, and update the
-        metrics."""
+        metrics. Without logits (dataset without targets), 0: an int, so not logged
+        at the step level."""
         loss_pred = 0
         for name_target, target in self.dataset.targets.items():
             logits_target = logits[name_target]
@@ -385,10 +386,11 @@ class LitBase(LightningModule, ABC):
                 logits_selected,
                 targets_selected,
             )
-        if not isinstance(loss_pred, Tensor):
-            loss_pred = 0 * list(logits.values()).pop().mean()
-
         self.metrics[f"loss_pred_{stage}"].update(loss_pred)
+
+        if not isinstance(loss_pred, Tensor):
+            loss_pred = 0 * list(logits.values()).pop().mean() if logits else 0
+
         return loss_pred
 
     def probe_or_finetune_step(
@@ -472,3 +474,12 @@ class LitBase(LightningModule, ABC):
         batch_idx: int,  # noqa: ARG002
     ) -> dict[str, torch.Tensor]:
         return self.shared_step(batch, stage="test")
+
+    def on_fit_start(self) -> None:
+        """Start the fit from the EMA weights if `init_from_ema` (not when resuming)."""
+        if (
+            self.trainer.opt.init_from_ema
+            and self.ema_model is not None
+            and self.trainer.ckpt_path is None
+        ):
+            self.model.load_state_dict(self.ema_model.state_dict())
