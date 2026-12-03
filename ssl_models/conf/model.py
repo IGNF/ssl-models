@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 
 from hydra_zen import store
 
-from ssl_models.conf.augment import AugmentConfig
-from ssl_models.conf.loss import MAELossConfig
-from ssl_models.conf.mask import MAEMaskConfig
+from ssl_models.conf.augment import AugmentConfig, DINOv3AugmentConfig
+from ssl_models.conf.loss import DINOv3LossConfig, MAELossConfig
+from ssl_models.conf.mask import DINOv3MaskConfig, MAEMaskConfig
 
 
 @dataclass
@@ -72,3 +72,29 @@ class MAEConfig(ModelConfig):  # noqa: D101
     mask: MAEMaskConfig = field(default_factory=MAEMaskConfig)
     loss: MAELossConfig = field(default_factory=MAELossConfig)
 
+
+@store(group="model", name="dino_model")
+@dataclass
+class DINOv3Config(ModelConfig):
+    # backbone
+    inter_depth: int = 3
+    model_size: str = "tiny"
+    norm: str = "layernorm"
+    num_registers: int = 4
+    layerscale_init: float | None = None
+    drop_path: float = 0.1
+    qkv_bias: bool = False
+    patch_norm: bool = True
+    inter_norm: bool = True  # norm before the inter encoder
+    pos_enc: str = "rope"  # "abs" (sin-cos) or "rope"
+    rope_base: float = 100.0
+    rope_shift: float | None = None
+    rope_jitter: float | None = None
+    rope_rescale: float | None = 2.0
+    # teacher, always used (optimization: see the `dinov3_pretrain` optimizer config)
+    ema_momentum: float | None = 0.994
+    ema_momentum_end: float | None = 1.0
+
+    augment: DINOv3AugmentConfig = field(default_factory=DINOv3AugmentConfig)
+    mask: DINOv3MaskConfig = field(default_factory=DINOv3MaskConfig)
+    loss: DINOv3LossConfig = field(default_factory=DINOv3LossConfig)

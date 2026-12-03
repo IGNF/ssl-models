@@ -46,6 +46,29 @@ class OptPretrainConfig(OptConfig):  # noqa: D101
     batch_size: int = 32
 
 
+@store(group="opt_pretrain", name="dinov3_pretrain")
+@dataclass
+class OptDINOv3PretrainConfig(OptPretrainConfig):
+    """DINOv3 pretraining optimizer config."""
+
+    base_lr: float = 2e-3
+    lr_ref_batch_size: float = 1024.0
+    lr_warmup_pct: float = 0.1
+    final_lr_ratio: float = 1e-3
+    lr_mults: dict[str, float] = field(default_factory=lambda: {"patch_embed": 0.2})
+    b1: float = 0.9
+    b2: float = 0.999
+    wd: float = 0.04
+    wd_end: float | None = 0.2
+    no_wd_1d: bool = True
+    no_wd_params: list[str] = field(
+        default_factory=lambda: ["cls_token", "register_tokens", "mask_token"],
+    )
+    freeze_params: list[str] = field(default_factory=lambda: ["prototypes"])
+    freeze_pct: float = 0.01
+    clip_grad: float | None = 3.0
+
+
 @store(group="opt_probe", name="default_probe")
 @dataclass
 class OptProbeConfig(OptConfig):  # noqa: D101
