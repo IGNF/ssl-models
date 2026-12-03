@@ -133,6 +133,8 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+# AI
+CLAUDE.md
 
 # Pyre type checker
 config/conf.yaml
