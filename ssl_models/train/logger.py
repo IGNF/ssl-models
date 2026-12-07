@@ -19,7 +19,7 @@ class TensorBoardLogger(TensorBoardLogger):
 
     def __init__(
         self,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         save_dir: str,
         name: str,
         version: str,
@@ -296,7 +296,7 @@ class MetricsLogger(Callback):
         match trainer.ssl_phase:
             case "pretrain":
                 name_loss = "loss_rec"
-            case "probe" | "finetune":
+            case "finetune" | "posttrain":
                 name_loss = "loss_pred"
 
         scalars = {

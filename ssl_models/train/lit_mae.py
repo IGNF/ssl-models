@@ -9,7 +9,7 @@ from torch import Tensor
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from ssl_models.conf.augment import AugmentConfig
+from ssl_models.conf.augment import AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.conf.loss import MAELossConfig
 from ssl_models.conf.mask import MAEMaskConfig
@@ -28,6 +28,7 @@ class LitMAE(LitBase):
         # shared args
         dataset: DatasetConfig,
         augment: AugmentConfig,
+        augment_downstream: DownstreamAugmentConfig,
         mask: MAEMaskConfig,
         loss: MAELossConfig,
         fusion_mode: Literal["msgfm", "shared", "monotemp", "mod", "group"],
@@ -56,8 +57,13 @@ class LitMAE(LitBase):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
+        rope_crop_extent: bool = True,
     ) -> None:
-        super().__init__(dataset=dataset, augment=augment)
+        super().__init__(
+            dataset=dataset,
+            augment=augment,
+            augment_downstream=augment_downstream,
+        )
 
         loss = loss or MAELossConfig()
         match loss.name:
@@ -89,7 +95,7 @@ class LitMAE(LitBase):
         self.mu = {}
         self.cov_inv_sqrt = {}
         self.condition_mods = {
-            name_mod: mod.patch_size.mae**2
+            name_mod: mod.patch_size**2
             * (mod.bands if isinstance(mod.bands, int) else sum(map(len, mod.bands)))
             for name_mod, mod in self.dataset.inputs.items()
         }
@@ -144,6 +150,12 @@ class LitMAE(LitBase):
             rope_shift=rope_shift,
             rope_jitter=rope_jitter,
             rope_rescale=rope_rescale,
+            rope_crop_extent=rope_crop_extent,
+            view_sizes=[
+                augment.sizes
+                for augments in self.augment.values()
+                for augment in augments.values()
+            ],
         )
 
         self.init_ema(
@@ -152,7 +164,9 @@ class LitMAE(LitBase):
             ema_momentum_end=ema_momentum_end,
         )
 
-        self.save_hyperparameters(ignore=["dataset", "augment", "mask", "loss"])
+        self.save_hyperparameters(
+            ignore=["dataset", "augment", "augment_downstream", "mask", "loss"],
+        )
 
     def select_probe(self, batch: dict[str, Tensor]) -> dict[str, Tensor]:
         """Samples probed in pretraining: one in `probe_every_n_samples` of the
@@ -167,7 +181,7 @@ class LitMAE(LitBase):
         batch: dict[str, Tensor],
         pixels_rec: dict[str, Tensor],
         mask_rec: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         stage: Literal["train", "val", "test"],
     ) -> tuple[dict[str, Tensor], dict[str, Tensor], dict[str, Tensor]]:
         """Visu of reconstructed images."""
@@ -289,33 +303,34 @@ class LitMAE(LitBase):
 
     def pretrain_step(
         self,
-        batch: dict[str, Tensor],
+        views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Pretraining step.
+        """Pretraining step, on the batch of the global views.
 
         The heads probe a separate pass without masking, on a subset of the batch
-        (see `select_probe`). Outside of training, the EMA model (if any) is used.
+        (see `select_probe`): the downstream pass on detached features. Outside of
+        training, the EMA model (if any) is used.
         """
         if stage != "train" and self.ema_model is not None:
             model = self.ema_model
         else:
             model = self.model
 
-        outputs = model(batch, ssl_phase="pretrain")
+        outputs = model(views["global"], ssl_phase="pretrain")
 
-        batch_probe = self.select_probe(batch)
-        outputs_probe = model(batch_probe, ssl_phase="probe")
+        batch_probe = self.select_probe(views["global"])
+        outputs_probe = model(batch_probe, ssl_phase="finetune", detach=True)
 
         loss_rec = self.compute_loss_rec(
-            batch, outputs["pixels_rec"], outputs["mask_rec"], stage=stage
+            views["global"], outputs["pixels_rec"], outputs["mask_rec"], stage=stage
         )
         loss_pred = self.compute_loss_pred(
             batch_probe, outputs_probe["logits"], stage=stage
         )
 
         log_inputs, log_preds, log_targets = self.compute_logs_rec(
-            batch,
+            views["global"],
             outputs["pixels_rec"],
             outputs["mask_rec"],
             ssl_phase=self.trainer.ssl_phase,
@@ -378,11 +393,12 @@ class LitMAE(LitBase):
             drop_last=False,
         )
 
+        augment = self.augment["pretrain"]["global"]
         for batch in data_loader:
             batch = self.trainer.strategy.batch_to_device(  # noqa: PLW2901
                 batch, self.device
             )
-            batch = self.augment(batch, random=False)  # noqa: PLW2901
+            batch = augment(batch, random=False)  # noqa: PLW2901
 
             for name_mod in self.dataset.inputs:
                 H = self.model.grid_size[name_mod]  # noqa: N806

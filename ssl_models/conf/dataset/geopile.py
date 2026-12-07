@@ -4,12 +4,7 @@ from dataclasses import dataclass, field
 
 from hydra_zen import store
 
-from ssl_models.conf.dataset.utils import (
-    DatasetConfig,
-    InputRasterConfig,
-    PatchSizeConfig,
-    TargetConfig,
-)
+from ssl_models.conf.dataset.utils import DatasetConfig, InputRasterConfig, TargetConfig
 from ssl_models.dataset.geopile import GeoPileDataset
 
 
@@ -34,7 +29,7 @@ class GeoPileConfig(DatasetConfig):  # noqa: D101
     rgb: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=256,
-            patch_size=PatchSizeConfig(mae=16),
+            patch_size=16,
             bands=3,
             norm_fac=255.0,
         ),

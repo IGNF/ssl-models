@@ -12,7 +12,7 @@ from pytorch_lightning.callbacks import (
 )
 from pytorch_lightning.loggers.logger import Logger
 
-from ssl_models.conf.opt import OptFinetuneConfig, OptPretrainConfig, OptProbeConfig
+from ssl_models.conf.opt import OptFinetuneConfig, OptPosttrainConfig, OptPretrainConfig
 from ssl_models.conf.run import RunConfig
 from ssl_models.hydra_utils import get_hydra_timestamp
 from ssl_models.train.logger import ImageLogger, MetricsLogger, TensorBoardLogger
@@ -27,8 +27,8 @@ class SSLTrainer(pl.Trainer):
     def __init__(
         self,
         run: RunConfig,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
-        opt: OptPretrainConfig | OptProbeConfig | OptFinetuneConfig,
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
+        opt: OptPretrainConfig | OptFinetuneConfig | OptPosttrainConfig,
         accelerator: str,
         devices: str | int,
         strategy: str,

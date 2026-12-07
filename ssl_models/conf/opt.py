@@ -70,18 +70,13 @@ class OptDINOv3PretrainConfig(OptPretrainConfig):
     clip_grad: float | None = 3.0
 
 
-@store(group="opt_probe", name="default_probe")
-@dataclass
-class OptProbeConfig(OptConfig):  # noqa: D101
-    base_lr: float = 1e-5
-    epochs: int = 10
-    batch_size: int = 32
-
-
 @store(group="opt_finetune", name="default_finetune")
 @dataclass
 class OptFinetuneConfig(OptConfig):
     """Finetuning optimizer config.
+
+    With `detach_backbone`, the heads take detached backbone features: only the
+    heads are trained (probing).
 
     Use:
         - monitor=treesat_mlc_thresh/weighted_f1_val for TreeSatAI-TS
@@ -95,3 +90,14 @@ class OptFinetuneConfig(OptConfig):
     final_lr_ratio: float = 0.5
     monitor: str | None = None
     patience: int | None = 20
+    detach_backbone: bool = False
+
+
+@store(group="opt_posttrain", name="default_posttrain")
+@dataclass
+class OptPosttrainConfig(OptFinetuneConfig):
+    """Post-training optimizer config: a second finetuning fit, from the finetuned
+    weights, on the post-training view (see `DownstreamAugmentConfig`)."""
+
+    epochs: int = 0  # no post-training by default
+    monitor: str | None = None

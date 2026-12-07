@@ -16,15 +16,9 @@ from ssl_models.layers.vit import init_weights
 class Head(nn.Module, ABC):
     """Abstract head class."""
 
-    def maybe_detach_features(
-        self,
-        x: Tensor,
-        ssl_phase: Literal["probe", "finetune"],
-    ) -> Tensor:
-        """Detach encoder features in probing phase."""
-        if ssl_phase != "finetune":
-            x = x.detach()
-        return x
+    def maybe_detach_features(self, x: Tensor, detach: bool) -> Tensor:
+        """Detach the encoder features if `detach` (probing: heads trained alone)."""
+        return x.detach() if detach else x
 
 
 class AttentiveReduce(nn.Module):
@@ -90,12 +84,8 @@ class ClassificationHead(Head):
 
         self.linear = nn.Linear(dim, num_classes)
 
-    def forward(
-        self,
-        x: Tensor,
-        ssl_phase: Literal["probe", "finetune"],
-    ) -> Tensor:
-        out = self.maybe_detach_features(x, ssl_phase)
+    def forward(self, x: Tensor, detach: bool) -> Tensor:
+        out = self.maybe_detach_features(x, detach)
         out = self.reduce(out)
         return self.linear(out)
 
@@ -123,12 +113,8 @@ class PixelifyHead(PixelifyBands, Head):
             case "attentive":
                 self.reduce = AttentiveReduce(dim=dim, heads=heads)
 
-    def forward(
-        self,
-        x: Tensor,
-        ssl_phase: Literal["probe", "finetune"],
-    ) -> Tensor:
-        out = self.maybe_detach_features(x, ssl_phase)
+    def forward(self, x: Tensor, detach: bool) -> Tensor:
+        out = self.maybe_detach_features(x, detach)
         out = rearrange(out, "b d l c -> (b l) d c")
         out = self.reduce(out)
         out = rearrange(out, "(b l) c -> b 1 l c", l=x.shape[2])

@@ -1,12 +1,12 @@
 """Lightning module for DINOv3-style pretraining (DINO + iBOT + KoLeo).
 
 The student is trained on masked global views and local views, against an EMA
-teacher that sees the unmasked global views. Views come from the shared
-augmentation (`ssl_models.train.augment.Augment`, with `DINOv3AugmentConfig`),
-with random crops, jitter and blur at train only (flips at all stages). The
-DINOv3 module (`self.model`) samples the masks and applies the DINO and iBOT
-heads; this module computes the losses from its outputs. Probing and finetuning
-use its probing/finetuning heads, on a single global view.
+teacher that sees the unmasked global views. The global and local views come
+from the shared augmentations (`ssl_models.train.augment.Augment`, with
+`DINOv3AugmentConfig`), with random crops, jitter, blur and flips. The DINOv3
+module (`self.model`) samples the masks and applies the DINO and iBOT heads;
+this module computes the losses from its outputs. Finetuning and post-training
+use its heads (probed during pretraining), on the single view of the phase.
 The optimization is the shared one of `LitBase`, with the DINOv3 defaults of the
 `dinov3_pretrain` optimizer config, and the teacher is the shared EMA model,
 updated at each step; the teacher temperature schedule is set here. The DINO,
@@ -20,7 +20,7 @@ from typing import Literal
 import torch
 from torch import Tensor
 
-from ssl_models.conf.augment import DINOv3AugmentConfig
+from ssl_models.conf.augment import DINOv3AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.conf.loss import DINOv3LossConfig
 from ssl_models.conf.mask import DINOv3MaskConfig
@@ -43,6 +43,7 @@ class LitDINOv3(LitBase):
         self,
         dataset: DatasetConfig,
         augment: DINOv3AugmentConfig,
+        augment_downstream: DownstreamAugmentConfig,
         mask: DINOv3MaskConfig,
         loss: DINOv3LossConfig,
         # backbone
@@ -62,16 +63,23 @@ class LitDINOv3(LitBase):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = 2.0,
+        rope_crop_extent: bool = True,
         use_date_enc: bool = True,
         # teacher
         ema_momentum: float | None = 0.994,
         ema_momentum_end: float | None = 1.0,
     ) -> None:
-        super().__init__(dataset=dataset, augment=augment)
-        if self.augment.num_global < 2 and not self.augment.num_local:  # noqa: PLR2004
+        super().__init__(
+            dataset=dataset,
+            augment=augment,
+            augment_downstream=augment_downstream,
+        )
+        num_global = augment.global_view.num_views
+        num_local = augment.local_view.num_views
+        if num_global < 2 and not num_local:  # noqa: PLR2004
             msg = (
                 "DINO needs at least 2 views to compare, "
-                f"got {self.augment.num_global} global and no local view."
+                f"got {num_global} global and no local view."
             )
             raise ValueError(msg)
 
@@ -104,7 +112,12 @@ class LitDINOv3(LitBase):
             "rope_shift": rope_shift,
             "rope_jitter": rope_jitter,
             "rope_rescale": rope_rescale,
-            "local_ratio": self.augment.local_size_ratio,
+            "rope_crop_extent": rope_crop_extent,
+            "view_sizes": [
+                augment.sizes
+                for augments in self.augment.values()
+                for augment in augments.values()
+            ],
             "fac_date_enc": 1.0 if use_date_enc else 0.0,
             "dino_prototypes": loss.dino_prototypes,
             "ibot_prototypes": loss.ibot_prototypes,
@@ -127,15 +140,13 @@ class LitDINOv3(LitBase):
         self.teacher_temp = loss.teacher_temp_start  # set at each train batch start
         self.w_dino, self.w_ibot, self.w_koleo = loss.w_dino, loss.w_ibot, loss.w_koleo
         # losses on the views of the augmentation, stacked sample-major
-        self.dino_loss = partial(
-            dino_loss,
-            num_global=self.augment.num_global,
-            num_local=self.augment.num_local,
-        )
+        self.dino_loss = partial(dino_loss, num_global=num_global, num_local=num_local)
         self.ibot_loss = ibot_loss
-        self.koleo_loss = partial(koleo_loss, num_global=self.augment.num_global)
+        self.koleo_loss = partial(koleo_loss, num_global=num_global)
 
-        self.save_hyperparameters(ignore=["dataset", "mask", "loss", "augment"])
+        self.save_hyperparameters(
+            ignore=["dataset", "mask", "loss", "augment", "augment_downstream"],
+        )
 
     def on_train_batch_start(self, batch: dict, batch_idx: int) -> None:
         """Apply the parent schedules and, in pretraining, the teacher temperature."""
@@ -170,19 +181,19 @@ class LitDINOv3(LitBase):
 
     def compute_logs_dino(
         self,
-        batch: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        views: dict[str, dict[str, Tensor]],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         stage: Literal["train", "val", "test"],
     ) -> tuple[dict[str, Tensor], dict[str, Tensor], dict[str, Tensor]]:
         """Visu of the views: first sample (rows 0, 1, ...: its views), first date."""
         log_inputs, log_preds, log_targets = {}, {}, {}
         for name_mod in self.dataset.log_inputs:
             prefix = f"{ssl_phase}_{stage}/_{name_mod}"
-            log_inputs[f"{prefix}_global"] = batch[name_mod][0, 0]
-            if self.augment.num_global > 1:
-                log_targets[f"{prefix}_global_2"] = batch[name_mod][1, 0]
-            if self.augment.num_local:
-                log_preds[f"{prefix}_local"] = batch[f"{name_mod}_local"][0, 0]
+            log_inputs[f"{prefix}_global"] = views["global"][name_mod][0, 0]
+            if self.augment["pretrain"]["global"].num_views > 1:
+                log_targets[f"{prefix}_global_2"] = views["global"][name_mod][1, 0]
+            if "local" in views:
+                log_preds[f"{prefix}_local"] = views["local"][name_mod][0, 0]
         return log_inputs, log_preds, log_targets
 
     def compute_loss_dino(
@@ -235,26 +246,27 @@ class LitDINOv3(LitBase):
 
     def pretrain_step(
         self,
-        batch: dict[str, Tensor],
+        views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, Tensor]:
-        """Pretraining step.
+        """Pretraining step, on the batches of the global and local (if any) views.
 
-        Global views are at the keys of the batch, local views at `{key}_local`.
         The heads probe the global views (on detached features): those of the
         student in training, those of the teacher otherwise.
         """
         # student: masked global views, local views; teacher (frozen EMA copy, no
         # autograd graph): unmasked global views, with the iBOT head at the masked
         # positions of the student
-        student_global = self.model(batch, ssl_phase="pretrain", view="global")
+        student_global = self.model(
+            views["global"], ssl_phase="pretrain", view="global"
+        )
         student_local = (
-            self.model(batch, ssl_phase="pretrain", view="local")
-            if self.augment.num_local
+            self.model(views["local"], ssl_phase="pretrain", view="local")
+            if "local" in views
             else None
         )
         teacher_global = self.ema_model(
-            batch,
+            views["global"],
             ssl_phase="pretrain",
             view="global",
             teacher=True,
@@ -270,10 +282,10 @@ class LitDINOv3(LitBase):
             teacher_global,
             stage=stage,
         )
-        loss_pred = self.compute_loss_pred(batch, logits, stage=stage)
+        loss_pred = self.compute_loss_pred(views["global"], logits, stage=stage)
 
         log_inputs, log_preds, log_targets = self.compute_logs_dino(
-            batch,
+            views,
             ssl_phase=self.trainer.ssl_phase,
             stage=stage,
         )

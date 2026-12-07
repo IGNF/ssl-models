@@ -1,10 +1,12 @@
 """Augmentation conf used by the Lightning modules only.
 
-Augmentations are applied on GPU by `ssl_models.train.augment.Augment`, which is
-instantiated with `Augment(dataset, **vars(augment))`: parameters left out of a
-config take the defaults of `Augment` (no crop, no jitter, no blur, a single
-global view and no local view). By default, a single view of the full extent,
-with flip (also at val/test). DINO uses several global and local views.
+Augmentations are applied on GPU by `ssl_models.train.augment.Augment`, one per
+view type, instantiated with `Augment(dataset, **vars(transform), **vars(view))`
+from the transform shared by the views of an augmentation config and the view
+config: parameters left out of a config take the defaults of `Augment`.
+Pretraining uses the `augment` config of the SSL models (global views, and local
+views for DINO), finetuning and post-training the `augment_downstream` config of
+all models (a single view per phase).
 Read-time augmentations (random crop and dates) are set in the data config.
 """
 
@@ -12,39 +14,86 @@ from dataclasses import dataclass, field
 
 
 @dataclass
-class AugmentConfig:
-    """Single-view GPU augmentation, see `ssl_models.train.augment.Augment`."""
+class TransformConfig:
+    """Transform shared by the views of an augmentation (by default: flips only).
 
-    # geometric (shared by all modalities and dates of a view)
-    interpolate: str = "bilinear"
-    flip: bool = True
-
-
-@dataclass
-class DINOv3AugmentConfig:
-    """DINOv3 multi-crop augmentation, see `ssl_models.train.augment.Augment`.
-
-    `*_scale` is the area fraction range of the random crop boxes of the views of
-    a type. `*_blur_probs` gives the blur probability of each view of a type, the
-    last value being used for the remaining views.
+    Geometric transforms are shared by all modalities and dates of a view,
+    photometric ones (after rescaling) apply to the inputs only.
     """
 
-    # geometric (shared by all modalities and dates of a view)
+    # geometric
     interpolate: str = "bilinear"
     flip: bool = True
     ratio: list[float] = field(default_factory=lambda: [1.0, 1.0])
-    # photometric (after rescaling, inputs only)
-    jitter_prob: float = 0.8
-    brightness: float = 0.2
-    contrast: float = 0.2
+    # photometric
+    jitter_prob: float = 0.0
+    brightness: float = 0.0
+    contrast: float = 0.0
     blur_sigma: list[float] = field(default_factory=lambda: [0.1, 2.0])
     blur_min_size: int = 32
-    # global views
-    num_global: int = 2
-    global_scale: list[float] = field(default_factory=lambda: [1.0, 1.0])
-    global_blur_probs: list[float] = field(default_factory=lambda: [0.])
-    # local views
-    num_local: int = 8
-    local_scale: list[float] = field(default_factory=lambda: [0.218, 0.218])
-    local_blur_probs: list[float] = field(default_factory=lambda: [0.])
-    local_size_ratio: float = 0.4375  # local view size / image size
+
+
+@dataclass
+class ViewConfig:
+    """Views of one type (by default: a single view of the full extent).
+
+    `num_views` random crops of side fraction in `scale` (squared to get the area
+    fraction), resampled to `size_ratio` times the image sizes. `blur_probs` gives
+    the blur probability of each view, the last value being used for the remaining
+    views.
+    """
+
+    num_views: int = 1
+    size_ratio: float = 1.0
+    scale: list[float] = field(default_factory=lambda: [1.0, 1.0])
+    blur_probs: list[float] = field(default_factory=lambda: [0.0])
+
+
+@dataclass
+class AugmentConfig:
+    """Pretraining augmentation: global views, and local views if `num_views` > 0."""
+
+    transform: TransformConfig = field(default_factory=TransformConfig)
+    global_view: ViewConfig = field(default_factory=ViewConfig)
+    local_view: ViewConfig = field(default_factory=lambda: ViewConfig(num_views=0))
+
+
+@dataclass
+class DINOv3AugmentConfig(AugmentConfig):
+    """DINOv3 multi-crop pretraining augmentation."""
+
+    transform: TransformConfig = field(
+        default_factory=lambda: TransformConfig(
+            jitter_prob=0.8,
+            brightness=0.2,
+            contrast=0.2,
+        ),
+    )
+    global_view: ViewConfig = field(
+        default_factory=lambda: ViewConfig(
+            num_views=2,
+            scale=[0.33, 1.0],
+        ),
+    )
+    local_view: ViewConfig = field(
+        default_factory=lambda: ViewConfig(
+            num_views=8,
+            size_ratio=0.4375,
+            scale=[0.146, 0.4375],
+        ),
+    )
+
+
+@dataclass
+class DownstreamAugmentConfig:
+    """Finetuning and post-training augmentation: a single view per phase, by
+    default a random crop at the image sizes in finetuning, and the full extent at
+    three times the image sizes in post-training."""
+
+    transform: TransformConfig = field(default_factory=TransformConfig)
+    finetune_view: ViewConfig = field(
+        default_factory=lambda: ViewConfig(scale=[0.33, 1.0]),
+    )
+    posttrain_view: ViewConfig = field(
+        default_factory=lambda: ViewConfig(size_ratio=3),
+    )

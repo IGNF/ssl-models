@@ -7,7 +7,6 @@ from hydra_zen import store
 from ssl_models.conf.dataset.utils import (
     DatasetConfig,
     InputRasterConfig,
-    PatchSizeConfig,
     TargetRasterConfig,
 )
 from ssl_models.dataset.cosia_histo import COSIAHistoDataset
@@ -121,7 +120,7 @@ class COSIAHistoConfig(DatasetConfig):  # noqa: D101
     rgb: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=512,
-            patch_size=PatchSizeConfig(mae=16),
+            patch_size=16,
             bands=[[0, 1, 2]],
             norm_bands=[1, 1, 1],
             norm_fac=255.0,
@@ -130,7 +129,7 @@ class COSIAHistoConfig(DatasetConfig):  # noqa: D101
     pan: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=512,
-            patch_size=PatchSizeConfig(mae=16),
+            patch_size=16,
             bands=1,
             norm_fac=255.0,
         ),

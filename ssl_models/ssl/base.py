@@ -13,12 +13,14 @@ L of the sequences) according to the fusion mode, with `group_mods` /
 In "mod" / "group" modes, the last `inter_depth` blocks are shared and run on
 the concatenation of all sequences.
 
-Views of different sizes (e.g. the DINO global and local views) go through the
-same pipeline: once ungrouped, the token grids follow from the number of tokens
-L = h x w per modality, and the ungrouping matches the length of the grouped
-sequences with the numbers of tokens of the views, given at init. In "mod" /
-"group" modes, only complete sequences can be ungrouped, not the visible tokens
-of masked sequences (MAE).
+Views of different sizes (e.g. the DINO global and local views, the high-res
+views) go through the same pipeline: once ungrouped, the token grids follow from
+the number of tokens L = h x w per modality, and the ungrouping matches the length
+of the grouped sequences with the numbers of tokens of the views, from their
+image sizes given at init (`view_sizes`). In "mod" / "group" modes, only
+complete sequences can be ungrouped, not the visible tokens of masked sequences
+(MAE). The segmentation heads take the patch tokens on the grid of the ref input
+in the view: their output size follows the view size.
 
 The CLS tokens (if any) are one per (band group, date) of each modality: they
 are tokens [B, D, 1, C] on a 1 x 1 grid, with the same grouping, date encodings
@@ -29,10 +31,12 @@ The shared steps are the embedding of the patch and CLS tokens (`embed`), the
 position (absolute sin-cos or RoPE) and date encodings (`add_encodings`,
 `add_rope`), the drop of whole modalities / dates (`keep_view`), the encoder
 stacks on the sequences of registers, CLS tokens and patch tokens (`encode`),
-and the probing / finetuning heads (`compute_logits`).
+and the finetuning / post-training heads (`compute_logits`), also probed during
+pretraining.
 """
 
 import math
+from collections.abc import Sequence
 from functools import partial, reduce
 from typing import Literal
 
@@ -70,7 +74,6 @@ class BaseSSL(nn.Module):
         fusion_mode: Literal["msgfm", "shared", "monotemp", "mod", "group"],
         embed_dim: int,
         decoder_dim: int | None,
-        patch_size: dict[str, int],
         transformer: partial,
         depth: int,
         inter_depth: int = 0,
@@ -90,15 +93,17 @@ class BaseSSL(nn.Module):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
+        rope_crop_extent: bool = True,
         view_drop_mod: float | None = None,
         view_drop_dates: float | None = None,
-        grid_size_local: dict[str, int] | None = None,
+        view_sizes: Sequence[dict[str, int]] = (),
     ) -> None:
         super().__init__()
         self.dataset = dataset
         self.fusion_mode = fusion_mode
         self.embed_dim = embed_dim
         self.pos_enc = pos_enc
+        self.rope_crop_extent = rope_crop_extent
         self.fac_date_enc = fac_date_enc
         self.date_dim = date_dim
 
@@ -142,36 +147,39 @@ class BaseSSL(nn.Module):
             )
             self.len_bands[name_mod] = len(num_bands)
             self.num_dates[name_mod] = mod.num_dates * len(num_bands)
-            if mod.image_size % patch_size[name_mod]:
+            if mod.image_size % mod.patch_size:
                 msg = (
                     f"Image size {mod.image_size} of {name_mod} is not a multiple "
-                    f"of its patch size {patch_size[name_mod]}."
+                    f"of its patch size {mod.patch_size}."
                 )
                 raise ValueError(msg)
-            self.grid_size[name_mod] = mod.image_size // patch_size[name_mod]
+            self.grid_size[name_mod] = mod.image_size // mod.patch_size
 
             name_embed = mod.name_embed if mod.name_embed else name_mod
             self.mod_embed[name_mod] = name_embed
             if name_embed in self.patch_embed:
                 embed = self.patch_embed[name_embed]
-                if (
-                    embed.num_bands != num_bands
-                    or embed.patch_size != patch_size[name_mod]
-                ):
+                if embed.num_bands != num_bands or embed.patch_size != mod.patch_size:
                     msg = f"Patchify layers inconsistently defined for {name_embed}"
                     raise ValueError(msg)
             else:
                 self.patch_embed[name_embed] = Patchify(
                     mod.bands,
                     embed_dim,
-                    patch_size[name_mod],
+                    mod.patch_size,
                     norm=patch_norm,
                 )
 
         self.group = partial(group_mods, fusion_mode=fusion_mode, groups=dataset.groups)
-        # tokens per (band group, date) to ungroup: patch tokens of the views (global,
-        # and local if any), and CLS tokens
-        grid_sizes = [self.grid_size] + ([grid_size_local] if grid_size_local else [])
+        # tokens per (band group, date) to ungroup: patch tokens of the views (at the
+        # image sizes and at `view_sizes`), and CLS tokens
+        grid_sizes = [self.grid_size] + [
+            {
+                name_mod: size // dataset.inputs[name_mod].patch_size
+                for name_mod, size in sizes.items()
+            }
+            for sizes in view_sizes
+        ]
         num_tokens = [
             {name_mod: grid_size[name_mod] ** 2 for name_mod in grid_size}
             for grid_size in grid_sizes
@@ -264,20 +272,26 @@ class BaseSSL(nn.Module):
         for param in (*self.cls_token.values(), *self.register_tokens.values()):
             nn.init.trunc_normal_(param, std=0.02)
 
-        # drop of whole modalities / dates (`keep_view`), a sequence can then be
-        # fully dropped and needs CLS tokens or registers to attend to
-        if (view_drop_mod or view_drop_dates) and not (use_cls or num_registers):
+        # drop of whole modalities / dates (`keep_view`), disabled when the dataset
+        # has a single modality / no multi-temporal modality (no attention mask
+        # then); a sequence can be fully dropped and needs CLS tokens or registers
+        # to attend to
+        multi_mod = len(dataset.inputs) > 1
+        multi_dates = any(mod.num_dates > 1 for mod in dataset.inputs.values())
+        self.view_drop_mod = view_drop_mod if multi_mod else None
+        self.view_drop_dates = view_drop_dates if multi_dates else None
+        if (self.view_drop_mod or self.view_drop_dates) and not (
+            use_cls or num_registers
+        ):
             msg = "Dropping modalities / dates needs CLS tokens or registers."
             raise ValueError(msg)
-        self.view_drop_mod = view_drop_mod
-        self.view_drop_dates = view_drop_dates
 
         # mask token replacing the masked patch embeddings (`DINOv3.mask`)
         self.enc_mask_token = (
             nn.Parameter(torch.zeros(embed_dim)) if enc_mask_token else None
         )
 
-        # probing / finetuning heads, on the patch tokens or CLS tokens
+        # finetuning / post-training heads, on the patch tokens or CLS tokens
         self.heads = nn.ModuleDict()
         for name_target, target in dataset.targets.items():
             if isinstance(target, RasterConfig):
@@ -384,6 +398,7 @@ class BaseSSL(nn.Module):
         self,
         x: dict[str, Tensor],
         x_cls: dict[str, Tensor] | None,
+        batch: dict[str, Tensor],
     ) -> tuple[dict[str, Tensor] | None, dict[str, Tensor] | None]:
         """`add_rope` with the RoPE of the encoder, for the patch tokens and the CLS
         tokens (at the center of the view), with the same augmentation."""
@@ -391,26 +406,31 @@ class BaseSSL(nn.Module):
             return None, None
 
         rope_embed = partial(self.enc_rope, augment=self.enc_rope.sample_augment())
-        rope = self.add_rope(x, rope_embed=rope_embed)
+        rope = self.add_rope(x, batch, rope_embed=rope_embed)
         rope_cls = (
-            self.add_rope(x_cls, rope_embed=rope_embed) if x_cls is not None else None
+            self.add_rope(x_cls, batch, rope_embed=rope_embed)
+            if x_cls is not None
+            else None
         )
         return rope, rope_cls
 
     def add_dec_rope(
         self,
         x: dict[str, Tensor],
+        batch: dict[str, Tensor],
     ) -> dict[str, Tensor] | None:
         """`add_rope` with the RoPE of the decoder."""
-        return self.add_rope(x, rope_embed=self.dec_rope)
+        return self.add_rope(x, batch, rope_embed=self.dec_rope)
 
     def add_rope(
         self,
         x: dict[str, Tensor],
+        batch: dict[str, Tensor],
         rope_embed: Rope | partial | None,
     ) -> dict[str, Tensor] | None:
         """RoPE (sin, cos) {group: [B, L, 2 * head_dim]} of the tokens from
-        `rope_embed` (None if no RoPE)."""
+        `rope_embed` (None if no RoPE), with the coordinates scaled by the extent
+        of the views ("view_extent" of the batch) if `rope_crop_extent`."""
         if rope_embed is None:
             return None
 
@@ -421,6 +441,7 @@ class BaseSSL(nn.Module):
                 num_dates=self.num_dates[name_mod],
                 grid_size=round(x_mod.shape[2] ** 0.5),
                 device=x_mod.device,
+                extent=batch["view_extent"] if self.rope_crop_extent else None,
             )
 
         return self.group(rope)
@@ -428,21 +449,22 @@ class BaseSSL(nn.Module):
     def keep_view(
         self,
         x: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         teacher: bool = False,
     ) -> dict[str, Tensor] | None:
         """Sample the kept tokens of a view, dropping whole modalities / dates (in
         pretraining, not for the teacher).
 
-        Whole modalities are dropped with probability `view_drop_mod` (only if
-        there are several modalities), single dates with probability
-        `view_drop_dates` (only for multi-temporal modalities). At least one
-        (modality, date) is kept per sample: if all were dropped, the sample
-        keeps everything.
+        Whole modalities are dropped with probability `view_drop_mod` (None if
+        there is a single modality), single dates with probability
+        `view_drop_dates` (None if no modality is multi-temporal, only applied to
+        multi-temporal modalities). At least one (modality, date) is kept per
+        sample: if all were dropped, the sample keeps everything.
 
         Returns:
             {group: [B, L, 1]} bool, True = kept token (attended), or None if no
-            drop (not in pretraining, teacher, or no drop configured).
+            drop (not in pretraining, teacher, or no drop possible), so that the
+            attention needs no mask.
 
         """
         if (
@@ -456,12 +478,11 @@ class BaseSSL(nn.Module):
 
         x_ref = next(iter(x.values()))
         B, device = x_ref.shape[0], x_ref.device
-        multi_mod = len(self.dataset.inputs) > 1
         keep = {}
         for name_mod, mod in self.dataset.inputs.items():
             D = mod.num_dates
             keep[name_mod] = torch.ones(B, D, dtype=torch.bool, device=device)
-            if self.view_drop_mod and multi_mod:
+            if self.view_drop_mod:
                 keep[name_mod] &= torch.rand(B, 1, device=device) >= self.view_drop_mod
             if self.view_drop_dates and D > 1:
                 keep[name_mod] &= (
@@ -650,11 +671,12 @@ class BaseSSL(nn.Module):
         self,
         x: dict[str, Tensor],
         x_cls: dict[str, Tensor] | None,
-        ssl_phase: Literal["probe", "finetune"],
+        detach: bool,
     ) -> dict[str, Tensor]:
         """Logits of the heads from the encoded tokens (grouped): the patch tokens
-        for segmentation, the CLS tokens (if any, else the patch tokens) for
-        classification."""
+        for segmentation (resampled to the grid of the ref input in the view), the
+        CLS tokens (if any, else the patch tokens) for classification, detached if
+        `detach` (probing)."""
         x = self.ungroup(x)
         grid_size = {name_mod: round(x[name_mod].shape[2] ** 0.5) for name_mod in x}
 
@@ -687,13 +709,7 @@ class BaseSSL(nn.Module):
         for name_target, target in self.dataset.targets.items():
             match target.type_target:
                 case "segment" | "change_detect":
-                    logits[name_target] = self.heads[name_target](
-                        x_seg,
-                        ssl_phase=ssl_phase,
-                    )
+                    logits[name_target] = self.heads[name_target](x_seg, detach)
                 case "multilabel_classif" | "classif":
-                    logits[name_target] = self.heads[name_target](
-                        x_cls,
-                        ssl_phase=ssl_phase,
-                    )
+                    logits[name_target] = self.heads[name_target](x_cls, detach)
         return logits

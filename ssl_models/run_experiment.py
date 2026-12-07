@@ -9,7 +9,7 @@ from ssl_models import LOGGER
 from ssl_models.conf.data import DataConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.conf.model import BaselineConfig, DINOv3Config, MAEConfig
-from ssl_models.conf.opt import OptFinetuneConfig, OptPretrainConfig, OptProbeConfig
+from ssl_models.conf.opt import OptFinetuneConfig, OptPosttrainConfig, OptPretrainConfig
 from ssl_models.conf.run import RunConfig
 from ssl_models.conf.trainer import TrainerConfig
 from ssl_models.train.data import SSLDataModule
@@ -20,14 +20,21 @@ from ssl_models.train.trainer import SSLTrainer
 def run_experiment(
     run: RunConfig,
     opt_pretrain: OptPretrainConfig,
-    opt_probe: OptProbeConfig,
     opt_finetune: OptFinetuneConfig,
+    opt_posttrain: OptPosttrainConfig,
     dataset: DatasetConfig,
     data: DataConfig,
     model: MAEConfig | DINOv3Config | BaselineConfig,
     trainer: TrainerConfig,
 ) -> None:
-    """Run experiment, with arguments set up using hydra zen."""
+    """Run experiment, with arguments set up using hydra zen.
+
+    The phases (pretraining, finetuning, post-training) are fitted in turn, on the
+    same module, those with no epoch being skipped. With a loaded checkpoint
+    (`run.load_ckpt_path`), only the phases after its phase (`run.load_phase`)
+    run. With a resumed fit (`run.fit_ckpt_path`), the phases run from its phase
+    (`run.fit_phase`), resumed from the checkpoint.
+    """
     trainer_partial = partial(SSLTrainer, run=run, **vars(trainer))
     data_partial = partial(SSLDataModule, dataset=dataset, **vars(data))
 
@@ -39,8 +46,8 @@ def run_experiment(
         config = {
             "run": vars(run),
             "opt_pretrain": vars(opt_pretrain),
-            "opt_probe": vars(opt_probe),
             "opt_finetune": vars(opt_finetune),
+            "opt_posttrain": vars(opt_posttrain),
             "dataset": asdict(dataset),
             "data": vars(data),
             "model": asdict(model),
@@ -57,11 +64,7 @@ def run_experiment(
 
     module = build_module(model, dataset, ckpt_path=run.load_ckpt_path)
 
-    if (
-        opt_pretrain.epochs > 0
-        and not run.load_ckpt_path
-        and (not run.fit_ckpt_path or run.fit_phase == "pretrain")
-    ):
+    if opt_pretrain.epochs > 0:
         LOGGER.info("Pretrain")
         data_pretrain = data_partial(ssl_phase="pretrain", opt=opt_pretrain)
         trainer_pretrain = trainer_partial(
@@ -71,29 +74,12 @@ def run_experiment(
         trainer_pretrain.fit_and_test(
             model=module,
             datamodule=data_pretrain,
-            ckpt_path=run.fit_ckpt_path,
+            ckpt_path=run.fit_ckpt_path if run.fit_phase == "pretrain" else None,
         )
 
     if run.export_weights:
         LOGGER.info("Export model")
         model.export()
-
-    if (
-        opt_probe.epochs > 0
-        and (not run.load_ckpt_path or run.load_phase == "pretrain")
-        and (not run.fit_ckpt_path or run.fit_phase == "probe")
-    ):
-        LOGGER.info("Probe")
-        data_probe = data_partial(ssl_phase="probe", opt=opt_probe)
-        trainer_probe = trainer_partial(
-            ssl_phase="probe",
-            opt=opt_probe,
-        )
-        trainer_probe.fit_and_test(
-            model=module,
-            datamodule=data_probe,
-            ckpt_path=run.fit_ckpt_path,
-        )
 
     if opt_finetune.epochs > 0:
         LOGGER.info("Finetune")
@@ -105,5 +91,18 @@ def run_experiment(
         trainer_finetune.fit_and_test(
             model=module,
             datamodule=data_finetune,
-            ckpt_path=run.fit_ckpt_path,
+            ckpt_path=run.fit_ckpt_path if run.fit_phase == "finetune" else None,
+        )
+
+    if opt_posttrain.epochs > 0:
+        LOGGER.info("Posttrain")
+        data_posttrain = data_partial(ssl_phase="posttrain", opt=opt_posttrain)
+        trainer_posttrain = trainer_partial(
+            ssl_phase="posttrain",
+            opt=opt_posttrain,
+        )
+        trainer_posttrain.fit_and_test(
+            model=module,
+            datamodule=data_posttrain,
+            ckpt_path=run.fit_ckpt_path if run.fit_phase == "posttrain" else None,
         )

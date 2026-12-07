@@ -10,7 +10,7 @@ from ssl_models.baselines.dofa import DOFABaseline
 from ssl_models.baselines.prithvi import PrithviBaseline
 from ssl_models.baselines.satmae import SatMAEBaseline
 from ssl_models.baselines.terramind import TerramindBaseline
-from ssl_models.conf.augment import AugmentConfig
+from ssl_models.conf.augment import AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.train.lit_base import LitBase
 
@@ -18,13 +18,17 @@ torch.set_float32_matmul_precision(precision="medium")
 
 
 class LitBaseline(LitBase):
-    """Baseline module for fine-tuning."""
+    """Baseline module for fine-tuning and post-training (no pretraining).
+
+    The baselines have fixed grid sizes: their views must be at the image sizes.
+    """
 
     def __init__(  # noqa: PLR0913
         self,
         # shared args
         dataset: DatasetConfig,
-        augment: AugmentConfig | None,
+        augment: AugmentConfig,
+        augment_downstream: DownstreamAugmentConfig,
         model: Literal["dinov2", "dofa", "croma", "prithvi", "satmae", "terramind"],
         fusion_mode: Literal["shared", "monotemp", "mod", "late-croma", "inter-croma"],
         model_size: Literal["small", "base", "large"],
@@ -39,7 +43,11 @@ class LitBaseline(LitBase):
         use_date_enc: bool = True,
         **kwargs,  # noqa: ANN003
     ) -> None:
-        super().__init__(dataset=dataset, augment=augment)
+        super().__init__(
+            dataset=dataset,
+            augment=augment,
+            augment_downstream=augment_downstream,
+        )
 
         model_args = {
             "dataset": dataset,
@@ -96,7 +104,19 @@ class LitBaseline(LitBase):
             ema_momentum_end=ema_momentum_end,
         )
 
-        self.save_hyperparameters(ignore=["dataset", "augment"])
+        self.save_hyperparameters(ignore=["dataset", "augment_downstream"])
+
+    def on_fit_start(self) -> None:
+        """Check that the views of the phase are at the image sizes."""
+        super().on_fit_start()
+        ssl_phase = self.trainer.ssl_phase
+        image_sizes = {
+            name_mod: mod.image_size for name_mod, mod in self.dataset.inputs.items()
+        }
+        augments = self.augment[ssl_phase].values()
+        if any(augment.sizes != image_sizes for augment in augments):
+            msg = "Baselines need views at the image sizes (fixed grid sizes)."
+            raise ValueError(msg)
 
     def base_param_groups(self, lr: float) -> list[dict]:
         """Param groups with layer-wise lr decay, if `lw_decay` is set."""

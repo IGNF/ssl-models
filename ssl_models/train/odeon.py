@@ -34,7 +34,7 @@ class OdeonData(Input):
 
     def __init__(
         self,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         root_dir: str,
         batch_size: int,
         num_workers: int,
@@ -44,7 +44,7 @@ class OdeonData(Input):
             case "pretrain":
                 train_dataset = Path(root_dir) / "train_odeon.csv"
                 val_dataset = Path(root_dir) / "val_odeon.csv"
-            case "probe" | "finetune":
+            case "finetune" | "posttrain":
                 train_dataset = Path(root_dir) / "train_odeon_classif.csv"
                 val_dataset = Path(root_dir) / "val_odeon_classif.csv"
             case _:

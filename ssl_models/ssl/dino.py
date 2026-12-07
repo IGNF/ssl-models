@@ -10,6 +10,7 @@ dates) and applies its pretraining heads (DINO on the image-level embeddings,
 iBOT on the masked patch tokens): `forward` returns the logits of the losses.
 """
 
+from collections.abc import Sequence
 from functools import partial
 from typing import Literal
 
@@ -22,7 +23,6 @@ from ssl_models.conf.mask import DINOv3MaskConfig
 from ssl_models.layers.head import AttentiveReduce, DINOHead
 from ssl_models.layers.vit import Transformer
 from ssl_models.ssl.base import BaseSSL
-from ssl_models.train.augment import local_view_size
 
 
 class DINOv3(BaseSSL):
@@ -58,7 +58,8 @@ class DINOv3(BaseSSL):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
-        local_ratio: float = 112 / 256,
+        rope_crop_extent: bool = True,
+        view_sizes: Sequence[dict[str, int]] = (),
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         dino_prototypes: int = 65536,
@@ -88,10 +89,6 @@ class DINOv3(BaseSSL):
             fusion_mode=fusion_mode,
             embed_dim=embed_dim,
             decoder_dim=None,
-            patch_size={
-                name_mod: mod.patch_size.dino
-                for name_mod, mod in dataset.inputs.items()
-            },
             transformer=transformer,
             depth=depth,
             inter_depth=inter_depth,
@@ -109,16 +106,10 @@ class DINOv3(BaseSSL):
             rope_shift=rope_shift,
             rope_jitter=rope_jitter,
             rope_rescale=rope_rescale,
+            rope_crop_extent=rope_crop_extent,
             view_drop_mod=mask.view_drop_mod,
             view_drop_dates=mask.view_drop_dates,
-            grid_size_local={
-                name_mod: (
-                    mod.local_size
-                    or local_view_size(mod.image_size, mod.patch_size.dino, local_ratio)
-                )
-                // mod.patch_size.dino
-                for name_mod, mod in dataset.inputs.items()
-            },
+            view_sizes=view_sizes,
         )
 
         # iBOT masking parameters
@@ -141,27 +132,12 @@ class DINOv3(BaseSSL):
         self.dino_head = head(num_prototypes=dino_prototypes)
         self.ibot_head = head(num_prototypes=ibot_prototypes)
 
-    @staticmethod
-    def select_view(
-        batch: dict[str, Tensor],
-        view: Literal["global", "local"],
-    ) -> dict[str, Tensor]:
-        """Entries of the view: the batch itself for global views (at its keys),
-        its "{key}_local" entries renamed "{key}" for local views."""
-        if view == "local":
-            batch = {
-                k.removesuffix("_local"): v
-                for k, v in batch.items()
-                if k.endswith("_local")
-            }
-        return batch
-
     def mask(
         self,
         x: dict[str, Tensor],
         mask_rec: dict[str, Tensor] | None,
         keep: dict[str, Tensor] | None,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         view: Literal["global", "local"],
         teacher: bool,
     ) -> tuple[dict[str, Tensor], dict[str, Tensor] | None, dict[str, Tensor] | None]:
@@ -309,10 +285,11 @@ class DINOv3(BaseSSL):
     def forward(
         self,
         batch: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         view: Literal["global", "local"] = "global",
         teacher: bool = False,
         mask_rec: dict[str, Tensor] | None = None,
+        detach: bool = False,
     ) -> dict[str, Tensor | dict[str, Tensor] | None]:
         """Forward pass for DINOv3 module, on one view.
 
@@ -321,17 +298,18 @@ class DINOv3(BaseSSL):
         the iBOT head at the masked positions of the student (`mask_rec`).
 
         Args:
-            batch: global views at the keys (modalities [B, D, C, H, W],
-                "{modality}_dates" [B, D, 3], "ref_date" [B, 1, 3]), local views
-                (if any) likewise at "{key}_local".
-            ssl_phase: "pretrain", "probe" or "finetune".
-            view: "global" or "local", the views encoded.
+            batch: the views (modalities [B, D, C, H, W], "{modality}_dates"
+                [B, D, 3], "ref_date" [B, 1, 3], "view_extent" [B, 2]).
+            ssl_phase: "pretrain", "finetune" or "posttrain".
+            view: "global" or "local", the type of the views.
             teacher: whether the module is the teacher.
             mask_rec: for the teacher, the iBOT masks of the student (grouped, see
                 `mask`).
+            detach: in finetuning / post-training, heads on detached features
+                (probing).
 
         Returns:
-            In probing / finetuning, "logits": the logits of the heads. In
+            In finetuning / post-training, "logits": the logits of the heads. In
             pretraining:
             "dino": [B, K] DINO logits,
             "cls": [B, C] image-level embeddings,
@@ -345,20 +323,18 @@ class DINOv3(BaseSSL):
                 probing).
 
         """
-        batch = self.select_view(batch, view=view)
-
         x, x_cls = self.embed(batch)
         keep = self.keep_view(x, ssl_phase=ssl_phase, teacher=teacher)
         x, mask_rec, attn_mask = self.mask(
             x, mask_rec, keep, ssl_phase=ssl_phase, view=view, teacher=teacher
         )
         x, x_cls = self.add_enc_encodings(x, x_cls, batch)
-        rope, rope_cls = self.add_enc_rope(x, x_cls)
+        rope, rope_cls = self.add_enc_rope(x, x_cls, batch)
 
         x_enc, x_cls = self.encode(x, x_cls, rope, rope_cls, attn_mask)
 
         if ssl_phase == "pretrain":
-            logits = self.compute_logits(x_enc, x_cls, ssl_phase="probe")
+            logits = self.compute_logits(x_enc, x_cls, detach=True)
 
             cls = self.reduce_cls(x_cls, keep)
             dino = self.dino_head(cls)
@@ -373,12 +349,9 @@ class DINOv3(BaseSSL):
                 "logits": logits,
             }
 
-        elif ssl_phase in ("probe", "finetune"):
-            logits = self.compute_logits(x_enc, x_cls, ssl_phase=ssl_phase)
-
-            return {
-                "logits": logits,
-            }
+        return {
+            "logits": self.compute_logits(x_enc, x_cls, detach=detach),
+        }
 
 
 def dinov3_tiny(**kwargs) -> DINOv3:  # noqa: ANN003

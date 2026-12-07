@@ -22,7 +22,7 @@ class DINOv3MaskConfig:
     See `ssl_models.ssl.dino.DINOv3`.
     """
 
-    ibot_mask_prob: float = 1.
+    ibot_mask_prob: float = 1.0
     ibot_mask_ratio: list[float] = field(default_factory=lambda: [0.3, 0.6])
     ibot_blob_grid: int = 4
     ibot_mask_shared: float = 1.0

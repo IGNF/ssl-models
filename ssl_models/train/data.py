@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.distributed import DistributedSampler
 
 from ssl_models.conf.dataset.utils import DatasetConfig
-from ssl_models.conf.opt import OptFinetuneConfig, OptPretrainConfig, OptProbeConfig
+from ssl_models.conf.opt import OptFinetuneConfig, OptPosttrainConfig, OptPretrainConfig
 
 
 class SSLDataModule(LightningDataModule):
@@ -19,8 +19,8 @@ class SSLDataModule(LightningDataModule):
         self,
         dataset: DatasetConfig,
         root_dir: str,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
-        opt: OptPretrainConfig | OptProbeConfig | OptFinetuneConfig,
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
+        opt: OptPretrainConfig | OptFinetuneConfig | OptPosttrainConfig,
         num_workers: int,
         random_dates: bool,
         random_crop: bool,

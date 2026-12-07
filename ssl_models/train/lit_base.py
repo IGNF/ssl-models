@@ -12,7 +12,7 @@ from pytorch_lightning import LightningModule
 from torch import Tensor, nn
 from torchmetrics import MeanMetric
 
-from ssl_models.conf.augment import AugmentConfig, DINOv3AugmentConfig
+from ssl_models.conf.augment import AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.layers.overlay import (
     create_overlay,
@@ -31,13 +31,42 @@ class LitBase(LightningModule, ABC):
     """Lightning base module."""
 
     def __init__(
-        self, dataset: DatasetConfig, augment: AugmentConfig | DINOv3AugmentConfig
+        self,
+        dataset: DatasetConfig,
+        augment: AugmentConfig,
+        augment_downstream: DownstreamAugmentConfig,
     ) -> None:
+        """Set up the augmentations (`augment` None for models without
+        pretraining) and the metrics."""
         super().__init__()
         self.dataset = dataset
 
-        # GPU augmentation (resize, flips, crops, jitter, blur), shared by all models
-        self.augment = Augment(dataset, **vars(augment))
+        # GPU augmentations (resize, flips, crops, jitter, blur), shared by all
+        # models, {phase: {view: Augment}}: the global (and local) views of
+        # pretraining (none without pretraining), the single "global" view of
+        # finetuning and of post-training
+        self.augment = {"pretrain": {}, "finetune": {}, "posttrain": {}}
+        for ssl_phase, name_view, transform, view in (
+            ("pretrain", "global", augment.transform, augment.global_view),
+            ("pretrain", "local", augment.transform, augment.local_view),
+            (
+                "finetune",
+                "global",
+                augment_downstream.transform,
+                augment_downstream.finetune_view,
+            ),
+            (
+                "posttrain",
+                "global",
+                augment_downstream.transform,
+                augment_downstream.posttrain_view,
+            ),
+        ):
+            if view.num_views <= 0:
+                continue
+            self.augment[ssl_phase][name_view] = Augment(
+                dataset, **vars(transform), **vars(view)
+            )
 
         # EMA of `self.model`, set with `init_ema` by subclasses that use it
         self.ema_model = None
@@ -231,7 +260,7 @@ class LitBase(LightningModule, ABC):
             self.update_ema()
 
     def on_train_epoch_end(self) -> None:
-        """EMA update after each epoch, in probing / finetuning."""
+        """EMA update after each epoch, in finetuning / post-training."""
         if self.ema_model is not None and self.trainer.ssl_phase != "pretrain":
             self.update_ema()
 
@@ -240,8 +269,8 @@ class LitBase(LightningModule, ABC):
 
         In pretraining (an update at each step), a cosine schedule over the fit
         from `ema_momentum` (default `1 - 1 / (0.2 * nb of steps)`) to
-        `ema_momentum_end` (constant if None). In probing / finetuning (an update
-        at each epoch), a constant `1 - 1 / (0.2 * nb of epochs)`.
+        `ema_momentum_end` (constant if None). In finetuning / post-training (an
+        update at each epoch), a constant `1 - 1 / (0.2 * nb of epochs)`.
         """
         if self.trainer.ssl_phase == "pretrain":
             # called after the optimizer step, which increments `global_step`
@@ -273,7 +302,7 @@ class LitBase(LightningModule, ABC):
         self,
         batch: dict[str, Tensor],
         logits: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         stage: Literal["train", "val", "test"],
     ) -> tuple[
         dict[str, Tensor],
@@ -393,26 +422,30 @@ class LitBase(LightningModule, ABC):
 
         return loss_pred
 
-    def probe_or_finetune_step(
+    def downstream_step(
         self,
-        batch: dict[str, Tensor],
+        views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Probing/finetuning step."""
-        if (
-            self.trainer.ssl_phase == "finetune"
-            and stage != "train"
-            and self.ema_model is not None
-        ):
+        """Finetuning / post-training step, on the single "global" view, with the
+        heads on detached features if `detach_backbone` (see `OptFinetuneConfig`).
+        Outside of training, the EMA model (if any) is used."""
+        if stage != "train" and self.ema_model is not None:
             model = self.ema_model
         else:
             model = self.model
 
-        outputs = model(batch, ssl_phase=self.trainer.ssl_phase)
+        outputs = model(
+            views["global"],
+            ssl_phase=self.trainer.ssl_phase,
+            detach=self.trainer.opt.detach_backbone,
+        )
 
-        loss_pred = self.compute_loss_pred(batch, outputs["logits"], stage=stage)
+        loss_pred = self.compute_loss_pred(
+            views["global"], outputs["logits"], stage=stage
+        )
         log_inputs, log_preds, log_targets = self.compute_logs_pred(
-            batch,
+            views["global"],
             outputs["logits"],
             ssl_phase=self.trainer.ssl_phase,
             stage=stage,
@@ -431,28 +464,15 @@ class LitBase(LightningModule, ABC):
         batch: dict[str, Tensor],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Shared step for training/validation."""
-        # augment (resize and rescale included) for all models here: global views
-        # at the keys of the batch, local views (if any) at `{key}_local`, only
-        # for pretraining (a single global view for probing/finetuning); random
-        # crops, jitter and blur at train only (flips at all stages)
-        batch = self.augment(
-            batch,
-            random=self.trainer.ssl_phase == "pretrain",
-            multi_view=self.trainer.ssl_phase == "pretrain",
-        )
-
-        match self.trainer.ssl_phase:
-            case "pretrain":
-                return self.pretrain_step(batch, stage)
-            case "probe" | "finetune":
-                return self.probe_or_finetune_step(batch, stage)
-            case _:
-                msg = (
-                    f"Invalid ssl phase {self.trainer.ssl_phase}."
-                    " Expected 'pretrain' or 'probe' or 'finetune'"
-                )
-                raise ValueError(msg)
+        """Shared step for training/validation, on the views of `make_views`."""
+        ssl_phase = self.trainer.ssl_phase
+        views = {
+            name_view: augment(batch, random=stage == "train")
+            for name_view, augment in self.augment[ssl_phase].items()
+        }
+        if ssl_phase == "pretrain":
+            return self.pretrain_step(views, stage)
+        return self.downstream_step(views, stage)
 
     def training_step(
         self,

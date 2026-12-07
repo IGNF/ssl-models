@@ -2,9 +2,13 @@
 
 RoPE is computed from explicit patch coordinates normalized to [-1, 1] within
 a view, so that tokens of different modalities covering the same location get
-the same rotation, whatever their grid size. The CLS tokens (1 x 1 grid) are at
-the center of the view, the registers get the identity rotation (see
-`BaseSSL.add_registers`).
+the same rotation, whatever their grid size. For a view cropped from the image,
+the coordinates can be scaled by its extent (fraction of the image extent per
+axis), so that the spacing of the coordinates follows the ground distance,
+whatever the crop scale. The crop center is left out: RoPE only depends on the
+coordinate differences (except with the registers), and the location of the
+crop in the image is arbitrary. The CLS tokens (1 x 1 grid) are at the center of
+the view, the registers get the identity rotation (see `BaseSSL.add_registers`).
 """
 
 import math
@@ -89,14 +93,18 @@ class Rope(nn.Module):
         num_dates: int,
         grid_size: int,
         device: torch.device | None = None,
+        extent: Tensor | None = None,
         augment: tuple[Tensor, Tensor] | None = None,
     ) -> Tensor:
         """RoPE (sin, cos) [B, D, L, 2 * head_dim] of the L = grid_size x grid_size
-        patches, the same for the B samples and D dates, with the coordinates
-        augmented by `augment` (if any, see `sample_augment`)."""
+        patches, the same for the D dates, with the coordinates scaled by the
+        (y, x) extent [B, 2] of the views (if any), then augmented by `augment`
+        (if any, see `sample_augment`)."""
         coords = self.grid_coords(grid_size, grid_size, device=device)
         coords = coords[None, None].expand(batch_size, num_dates, -1, -1)
         coords = coords.float()
+        if extent is not None:
+            coords = coords * extent[:, None, None].float()
         if augment is not None:
             shift, scale = augment
             coords = (coords + shift) * scale

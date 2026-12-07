@@ -1,5 +1,6 @@
 """MAE module. Adapted from clay foundation model: https://github.com/Clay-foundation/model."""
 
+from collections.abc import Sequence
 from functools import partial
 from typing import Literal
 
@@ -63,6 +64,8 @@ class MAE(BaseSSL):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
+        rope_crop_extent: bool = True,
+        view_sizes: Sequence[dict[str, int]] = (),
     ) -> None:
         # encoder stacks (uniform drop path rate over all blocks), and decoder
         # stacks with the same block options
@@ -80,9 +83,6 @@ class MAE(BaseSSL):
             fusion_mode=fusion_mode,
             embed_dim=embed_dim,
             decoder_dim=decoder_dim,
-            patch_size={
-                name_mod: mod.patch_size.mae for name_mod, mod in dataset.inputs.items()
-            },
             transformer=partial(
                 transformer,
                 dim=embed_dim,
@@ -105,6 +105,8 @@ class MAE(BaseSSL):
             rope_shift=rope_shift,
             rope_jitter=rope_jitter,
             rope_rescale=rope_rescale,
+            rope_crop_extent=rope_crop_extent,
+            view_sizes=view_sizes,
         )
         self.decoder_dim = decoder_dim
         self.shuffle_mods = fusion_mode == "msgfm"  # shuffling of modalities
@@ -408,20 +410,22 @@ class MAE(BaseSSL):
     def forward(
         self,
         batch: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
+        detach: bool = False,
     ) -> dict[str, dict[str, Tensor]]:
         """Forward pass for MAE module.
 
         Returns:
             In pretraining, "pixels_rec": the reconstructed pixels and
             "mask_rec": the reconstruction masks (True = masked pixel, on which the
-            loss is computed), {modality: [B, D, C, H, W]}. In probing / finetuning,
-            "logits": the logits of the heads.
+            loss is computed), {modality: [B, D, C, H, W]}. In finetuning /
+            post-training, "logits": the logits of the heads, on detached features
+            if `detach` (probing).
 
         """
         x_enc, x_cls = self.embed(batch)
         x_enc, x_cls = self.add_enc_encodings(x_enc, x_cls, batch)
-        rope_enc, rope_cls = self.add_enc_rope(x_enc, x_cls)
+        rope_enc, rope_cls = self.add_enc_rope(x_enc, x_cls, batch)
 
         if ssl_phase == "pretrain":
             x_enc, rope_enc, mask_token, mask_rec = self.mask(
@@ -434,7 +438,7 @@ class MAE(BaseSSL):
             x_dec = self.encoder_to_decoder(x_dec)
             x_dec = self.unmask(x_dec, mask_token, mask_rec)
             x_dec = self.add_dec_encodings(x_dec, batch)
-            rope_dec = self.add_dec_rope(x_dec)
+            rope_dec = self.add_dec_rope(x_dec, batch)
             x_dec = self.decode(x_dec, rope_dec)
             pixels_rec, mask_rec = self.rec_pixels(x_dec, mask_rec)
 
@@ -443,13 +447,10 @@ class MAE(BaseSSL):
                 "pixels_rec": pixels_rec,
             }
 
-        elif ssl_phase in ("probe", "finetune"):
-            x_enc, x_cls = self.encode(x_enc, x_cls, rope_enc, rope_cls, None)
-            logits = self.compute_logits(x_enc, x_cls, ssl_phase=ssl_phase)
-
-            return {
-                "logits": logits,
-            }
+        x_enc, x_cls = self.encode(x_enc, x_cls, rope_enc, rope_cls, None)
+        return {
+            "logits": self.compute_logits(x_enc, x_cls, detach=detach),
+        }
 
 
 def mae_tiny(**kwargs) -> MAE:  # noqa: ANN003

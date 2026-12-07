@@ -34,7 +34,7 @@ class TerramindBaseline(BaseBaseline):
         Parameters
         ----------
         dataset: DatasetConfig
-            The dataset config used in the probing/finetuning phase.
+            The dataset config used in the finetuning / post-training phases.
         backbone_size: str
             Backbone size to use. To choose in "base", "large".
         version: str
@@ -226,17 +226,19 @@ class TerramindBaseline(BaseBaseline):
     def forward(
         self,
         batch: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],  # noqa: ARG002
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],  # noqa: ARG002
+        detach: bool = False,
     ) -> dict[str, dict[str, Tensor]]:
-        """Terramind logits of the heads (probing / finetuning).
+        """Terramind logits of the heads (finetuning / post-training).
 
         Parameters
         ----------
         batch: dict
             Dictionary containing the data.
         ssl_phase: str
-            SSL phase (pretrain, probe, finetune). Only probing and finetuning
-            are used for baselines.
+            SSL phase (finetuning or post-training for baselines).
+        detach: bool
+            Heads on detached features (probing).
 
         Returns
         -------
@@ -259,5 +261,5 @@ class TerramindBaseline(BaseBaseline):
             ref_date = batch["ref_date"]
             x_enc = self._add_date_encodings(x_enc, dates, ref_date)
 
-        logits = self.compute_logits(x_enc)
+        logits = self.compute_logits(x_enc, detach)
         return {"logits": logits}

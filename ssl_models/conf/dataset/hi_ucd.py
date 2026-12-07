@@ -7,7 +7,6 @@ from hydra_zen import store
 from ssl_models.conf.dataset.utils import (
     DatasetConfig,
     InputRasterConfig,
-    PatchSizeConfig,
     TargetRasterConfig,
 )
 from ssl_models.dataset.hi_ucd import HiUCDDataset
@@ -51,7 +50,7 @@ class HiUCDConfig(DatasetConfig):  # noqa: D101
     image_1: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=512,
-            patch_size=PatchSizeConfig(mae=32),
+            patch_size=32,
             bands=3,
             norm_fac=255.0,
         ),
@@ -59,7 +58,7 @@ class HiUCDConfig(DatasetConfig):  # noqa: D101
     image_2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=512,
-            patch_size=PatchSizeConfig(mae=32),
+            patch_size=32,
             bands=3,
             norm_fac=255.0,
         ),
