@@ -1,12 +1,17 @@
 import itertools
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 import torch
 import torch.nn.functional as F
 
-from ssl_models.conf.augment import DINOv3AugmentConfig
+from ssl_models.conf.augment import (
+    DINOv3AugmentConfig,
+    DownstreamAugmentConfig,
+    ViewConfig,
+)
 from ssl_models.conf.dataset.treesatai_ts import TreeSatAITSConfig
 from ssl_models.conf.loss import DINOv3LossConfig
 from ssl_models.conf.mask import DINOv3MaskConfig
@@ -21,8 +26,8 @@ from ssl_models.ssl.dino import (
     dinov3_small,
     dinov3_tiny,
 )
-from ssl_models.train.augment import Augment, local_view_size
-from ssl_models.train.lit_dino import LitDINOv3, teacher_stats
+from ssl_models.train.augment import Augment
+from ssl_models.train.lit_dino import LitDINOv3
 from ssl_models.train.schedule import cosine, linear_warmup, lr_factor
 
 FUSION_CONFIGS = [
@@ -54,10 +59,11 @@ def make_batch(dataset, batch_size=2, image_size=None):
     return batch
 
 
-def make_views(batch, dataset):
-    """One random global view and one random local view per sample."""
-    config = DINOv3AugmentConfig(num_global=1, num_local=1)
-    return Augment(dataset, **vars(config))(batch)
+def make_augment(dataset, view):
+    """Augmentation making one random view of type `view` per sample."""
+    config = DINOv3AugmentConfig()
+    config = {"global": config.global_view, "local": config.local_view}[view]
+    return Augment(dataset, **vars(replace(config, num_views=1)))
 
 
 def make_tokens(model, batch_size):
@@ -75,6 +81,7 @@ def make_tokens(model, batch_size):
 def small_model(dataset, fusion_mode, inter_depth, mask=None, **kwargs):
     return DINOv3(
         dataset=dataset,
+        view_sizes=[make_augment(dataset, "local").sizes],
         mask=mask or DINOv3MaskConfig(),
         fusion_mode=fusion_mode,
         inter_depth=inter_depth,
@@ -90,12 +97,6 @@ def small_model(dataset, fusion_mode, inter_depth, mask=None, **kwargs):
 
 
 # ------------------------------------------------------------------- model
-def test_local_view_size():
-    assert local_view_size(300, 20, 112 / 256) == 140
-    assert local_view_size(6, 2, 112 / 256) == 4  # at least 2 patches
-    assert local_view_size(2, 2, 112 / 256) == 2  # at most image size
-
-
 @pytest.mark.parametrize(
     "size_fn",
     (dinov3_tiny, dinov3_small, dinov3_base, dinov3_large, dinov3_huge_plus),
@@ -115,7 +116,7 @@ def test_model(dataset_treesat, fusion_mode, inter_depth, view):
     torch.manual_seed(0)
     mask = DINOv3MaskConfig(ibot_mask_prob=1.0)
     model = small_model(dataset_treesat, fusion_mode, inter_depth, mask=mask)
-    batch = make_views(make_batch(dataset_treesat), dataset_treesat)
+    batch = make_augment(dataset_treesat, view)(make_batch(dataset_treesat))
     out = model(batch, ssl_phase="pretrain", view=view)
 
     assert out["cls"].shape == (2, 64)
@@ -173,7 +174,7 @@ def test_model_dropped_tokens_ignored(
 def test_model_arch(dataset_treesat, ffn, norm):
     # ffn is fixed per model size in the Lightning module, so test it here
     model = small_model(dataset_treesat, "mod", 0, ffn=ffn, norm=norm, num_registers=0)
-    batch = make_views(make_batch(dataset_treesat), dataset_treesat)
+    batch = make_augment(dataset_treesat, "global")(make_batch(dataset_treesat))
     out = model(batch, ssl_phase="pretrain")
     assert torch.isfinite(out["cls"]).all()
 
@@ -332,13 +333,14 @@ def test_koleo_loss():
     assert torch.allclose(koleo_loss(views, num_global=2), loss)
 
 
-def test_teacher_stats():
+def test_teacher_stats(dataset_treesat):
+    module = tiny_module(dataset_treesat)
     uniform = torch.full((4, 10), 0.1)
-    stats = teacher_stats(uniform)
+    stats = module.teacher_stats(uniform)
     assert torch.allclose(stats["teacher_entropy"], torch.tensor(math.log(10)))
     assert torch.allclose(stats["teacher_kl_uniform"], torch.tensor(0.0), atol=1e-6)
     onehot = F.one_hot(torch.zeros(4, dtype=torch.long), 10).float()
-    assert teacher_stats(onehot)["teacher_kl_uniform"] > 2
+    assert module.teacher_stats(onehot)["teacher_kl_uniform"] > 2
 
 
 def test_schedules():
@@ -347,9 +349,13 @@ def test_schedules():
     assert cosine(1.0, 0.0, 50, 100) == pytest.approx(0.5)
     assert linear_warmup(0.04, 0.07, 0, 10) == 0.04
     assert linear_warmup(0.04, 0.07, 20, 10) == 0.07
-    assert lr_factor(0, 100, 0.1, "cosine", 0.0) == pytest.approx(0.1)
-    assert lr_factor(9, 100, 0.1, "cosine", 0.0) == pytest.approx(1.0)
+    # cosine warmup from 0.04, then cosine decay
+    assert lr_factor(0, 100, 0.1, "cosine", 0.0) == pytest.approx(0.04)
+    assert lr_factor(5, 100, 0.1, "cosine", 0.0) == pytest.approx(0.52)
+    assert lr_factor(10, 100, 0.1, "cosine", 0.0) == pytest.approx(1.0)
     assert lr_factor(100, 100, 0.1, "cosine", 0.0) == pytest.approx(0.0)
+    # linear warmup, then constant
+    assert lr_factor(0, 100, 0.1, "constant", 0.0) == pytest.approx(0.1)
     assert lr_factor(60, 100, 0.1, "constant", 0.0) == 1.0
 
 
@@ -366,7 +372,10 @@ def tiny_module(dataset, fusion_mode="group", inter_depth=3, **kwargs):
         ),
         "fusion_mode": fusion_mode,
         "inter_depth": inter_depth,
-        "augment": DINOv3AugmentConfig(num_local=2),
+        "augment": DINOv3AugmentConfig(
+            local_view=ViewConfig(num_views=2, size_ratio=0.4375, scale=[0.2, 0.5]),
+        ),
+        "augment_downstream": DownstreamAugmentConfig(),
         "model_size": "tiny",
     }
     args.update(kwargs)
@@ -387,7 +396,7 @@ def test_dino_module_losses(dataset_treesat, fusion_mode, inter_depth):
     assert all(not p.requires_grad for p in module.ema_model.parameters())
 
     batch = make_batch(dataset_treesat, batch_size=4, image_size=32)
-    out = module.pretrain_step(module.augment(batch), stage="train")
+    out = module.shared_step(batch, stage="train")
     for name, value in out.items():
         if isinstance(value, torch.Tensor):
             assert torch.isfinite(value), name
@@ -429,7 +438,7 @@ def test_dino_module_param_groups(dataset_treesat):
 def test_dino_module_arch(dataset_treesat, norm):
     module = tiny_module(dataset_treesat, "mod", 0, norm=norm, num_registers=0)
     batch = make_batch(dataset_treesat, batch_size=2, image_size=32)
-    out = module.pretrain_step(module.augment(batch), stage="train")
+    out = module.shared_step(batch, stage="train")
     assert torch.isfinite(out["loss"])
 
 
