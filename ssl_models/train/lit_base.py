@@ -12,7 +12,7 @@ from pytorch_lightning import LightningModule
 from torch import Tensor, nn
 from torchmetrics import MeanMetric
 
-from ssl_models.conf.augment import AugmentConfig, DINOv3AugmentConfig
+from ssl_models.conf.augment import AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.layers.overlay import (
     create_overlay,
@@ -31,13 +31,38 @@ class LitBase(LightningModule, ABC):
     """Lightning base module."""
 
     def __init__(
-        self, dataset: DatasetConfig, augment: AugmentConfig | DINOv3AugmentConfig
+        self,
+        dataset: DatasetConfig,
+        augment: AugmentConfig,
+        augment_downstream: DownstreamAugmentConfig,
     ) -> None:
         super().__init__()
         self.dataset = dataset
 
-        # GPU augmentation (resize, flips, crops, jitter, blur), shared by all models
-        self.augment = Augment(dataset, **vars(augment))
+        # GPU augmentations (resize, flips, crops, jitter, blur), shared by all
+        # models, {phase: {view: Augment}}: the global (and local) views of
+        # pretraining, the single "global" view of probing and of finetuning
+        self.augment = {"pretrain": {}, "probe": {}, "finetune": {}}
+        for ssl_phase, name_view, transform, view in (
+            ("pretrain", "global", augment.transform, augment.global_view),
+            ("pretrain", "local", augment.transform, augment.local_view),
+            (
+                "probe",
+                "global",
+                augment_downstream.transform,
+                augment_downstream.probe_view,
+            ),
+            (
+                "finetune",
+                "global",
+                augment_downstream.transform,
+                augment_downstream.finetune_view,
+            ),
+        ):
+            if view.num_views > 0:
+                self.augment[ssl_phase][name_view] = Augment(
+                    dataset, **vars(transform), **vars(view)
+                )
 
         # EMA of `self.model`, set with `init_ema` by subclasses that use it
         self.ema_model = None
@@ -393,10 +418,11 @@ class LitBase(LightningModule, ABC):
 
     def probe_or_finetune_step(
         self,
-        batch: dict[str, Tensor],
+        views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Probing/finetuning step."""
+        """Probing/finetuning step, on the single "global" view."""
+        batch = views["global"]
         if (
             self.trainer.ssl_phase == "finetune"
             and stage != "train"
@@ -430,27 +456,17 @@ class LitBase(LightningModule, ABC):
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
         """Shared step for training/validation."""
-        # augment (resize and rescale included) for all models here: global views
-        # at the keys of the batch, local views (if any) at `{key}_local`, only
-        # for pretraining (a single global view for probing/finetuning); random
-        # crops, jitter and blur at train only (flips at all stages)
-        batch = self.augment(
-            batch,
-            random=self.trainer.ssl_phase == "pretrain",
-            multi_view=self.trainer.ssl_phase == "pretrain",
-        )
-
-        match self.trainer.ssl_phase:
-            case "pretrain":
-                return self.pretrain_step(batch, stage)
-            case "probe" | "finetune":
-                return self.probe_or_finetune_step(batch, stage)
-            case _:
-                msg = (
-                    f"Invalid ssl phase {self.trainer.ssl_phase}."
-                    " Expected 'pretrain' or 'probe' or 'finetune'"
-                )
-                raise ValueError(msg)
+        # augment (resize and rescale included) for all models here, into the views
+        # of the phase {view: batch}; random crops, jitter and blur at train only
+        # (flips at all stages)
+        ssl_phase = self.trainer.ssl_phase
+        views = {
+            name_view: augment(batch, random=stage == "train")
+            for name_view, augment in self.augment[ssl_phase].items()
+        }
+        if ssl_phase == "pretrain":
+            return self.pretrain_step(views, stage)
+        return self.probe_or_finetune_step(views, stage)
 
     def training_step(
         self,

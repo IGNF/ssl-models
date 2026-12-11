@@ -16,9 +16,11 @@ the concatenation of all sequences.
 Views of different sizes (e.g. the DINO global and local views) go through the
 same pipeline: once ungrouped, the token grids follow from the number of tokens
 L = h x w per modality, and the ungrouping matches the length of the grouped
-sequences with the numbers of tokens of the views, given at init. In "mod" /
-"group" modes, only complete sequences can be ungrouped, not the visible tokens
-of masked sequences (MAE).
+sequences with the numbers of tokens of the views, from their image sizes given at
+init (`view_sizes`). In "mod" / "group" modes, only complete sequences can be
+ungrouped, not the visible tokens of masked sequences (MAE). The segmentation heads
+take the patch tokens on the grid of the ref input in the view: their output size
+follows the view size.
 
 The CLS tokens (if any) are one per (band group, date) of each modality: they
 are tokens [B, D, 1, C] on a 1 x 1 grid, with the same grouping, date encodings
@@ -33,6 +35,7 @@ and the probing / finetuning heads (`compute_logits`).
 """
 
 import math
+from collections.abc import Sequence
 from functools import partial, reduce
 from typing import Literal
 
@@ -70,7 +73,6 @@ class BaseSSL(nn.Module):
         fusion_mode: Literal["msgfm", "shared", "monotemp", "mod", "group"],
         embed_dim: int,
         decoder_dim: int | None,
-        patch_size: dict[str, int],
         transformer: partial,
         depth: int,
         inter_depth: int = 0,
@@ -92,7 +94,7 @@ class BaseSSL(nn.Module):
         rope_rescale: float | None = None,
         view_drop_mod: float | None = None,
         view_drop_dates: float | None = None,
-        grid_size_local: dict[str, int] | None = None,
+        view_sizes: Sequence[dict[str, int]] = (),
     ) -> None:
         super().__init__()
         self.dataset = dataset
@@ -142,36 +144,39 @@ class BaseSSL(nn.Module):
             )
             self.len_bands[name_mod] = len(num_bands)
             self.num_dates[name_mod] = mod.num_dates * len(num_bands)
-            if mod.image_size % patch_size[name_mod]:
+            if mod.image_size % mod.patch_size:
                 msg = (
                     f"Image size {mod.image_size} of {name_mod} is not a multiple "
-                    f"of its patch size {patch_size[name_mod]}."
+                    f"of its patch size {mod.patch_size}."
                 )
                 raise ValueError(msg)
-            self.grid_size[name_mod] = mod.image_size // patch_size[name_mod]
+            self.grid_size[name_mod] = mod.image_size // mod.patch_size
 
             name_embed = mod.name_embed if mod.name_embed else name_mod
             self.mod_embed[name_mod] = name_embed
             if name_embed in self.patch_embed:
                 embed = self.patch_embed[name_embed]
-                if (
-                    embed.num_bands != num_bands
-                    or embed.patch_size != patch_size[name_mod]
-                ):
+                if embed.num_bands != num_bands or embed.patch_size != mod.patch_size:
                     msg = f"Patchify layers inconsistently defined for {name_embed}"
                     raise ValueError(msg)
             else:
                 self.patch_embed[name_embed] = Patchify(
                     mod.bands,
                     embed_dim,
-                    patch_size[name_mod],
+                    mod.patch_size,
                     norm=patch_norm,
                 )
 
         self.group = partial(group_mods, fusion_mode=fusion_mode, groups=dataset.groups)
-        # tokens per (band group, date) to ungroup: patch tokens of the views (global,
-        # and local if any), and CLS tokens
-        grid_sizes = [self.grid_size] + ([grid_size_local] if grid_size_local else [])
+        # tokens per (band group, date) to ungroup: patch tokens of the views (at the
+        # image sizes and at `view_sizes`), and CLS tokens
+        grid_sizes = [self.grid_size] + [
+            {
+                name_mod: size // dataset.inputs[name_mod].patch_size
+                for name_mod, size in sizes.items()
+            }
+            for sizes in view_sizes
+        ]
         num_tokens = [
             {name_mod: grid_size[name_mod] ** 2 for name_mod in grid_size}
             for grid_size in grid_sizes

@@ -10,6 +10,7 @@ dates) and applies its pretraining heads (DINO on the image-level embeddings,
 iBOT on the masked patch tokens): `forward` returns the logits of the losses.
 """
 
+from collections.abc import Sequence
 from functools import partial
 from typing import Literal
 
@@ -22,7 +23,6 @@ from ssl_models.conf.mask import DINOv3MaskConfig
 from ssl_models.layers.head import AttentiveReduce, DINOHead
 from ssl_models.layers.vit import Transformer
 from ssl_models.ssl.base import BaseSSL
-from ssl_models.train.augment import local_view_size
 
 
 class DINOv3(BaseSSL):
@@ -58,7 +58,7 @@ class DINOv3(BaseSSL):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
-        local_ratio: float = 112 / 256,
+        view_sizes: Sequence[dict[str, int]] = (),
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         dino_prototypes: int = 65536,
@@ -88,10 +88,6 @@ class DINOv3(BaseSSL):
             fusion_mode=fusion_mode,
             embed_dim=embed_dim,
             decoder_dim=None,
-            patch_size={
-                name_mod: mod.patch_size.dino
-                for name_mod, mod in dataset.inputs.items()
-            },
             transformer=transformer,
             depth=depth,
             inter_depth=inter_depth,
@@ -111,14 +107,7 @@ class DINOv3(BaseSSL):
             rope_rescale=rope_rescale,
             view_drop_mod=mask.view_drop_mod,
             view_drop_dates=mask.view_drop_dates,
-            grid_size_local={
-                name_mod: (
-                    mod.local_size
-                    or local_view_size(mod.image_size, mod.patch_size.dino, local_ratio)
-                )
-                // mod.patch_size.dino
-                for name_mod, mod in dataset.inputs.items()
-            },
+            view_sizes=view_sizes,
         )
 
         # iBOT masking parameters
@@ -140,21 +129,6 @@ class DINOv3(BaseSSL):
         )
         self.dino_head = head(num_prototypes=dino_prototypes)
         self.ibot_head = head(num_prototypes=ibot_prototypes)
-
-    @staticmethod
-    def select_view(
-        batch: dict[str, Tensor],
-        view: Literal["global", "local"],
-    ) -> dict[str, Tensor]:
-        """Entries of the view: the batch itself for global views (at its keys),
-        its "{key}_local" entries renamed "{key}" for local views."""
-        if view == "local":
-            batch = {
-                k.removesuffix("_local"): v
-                for k, v in batch.items()
-                if k.endswith("_local")
-            }
-        return batch
 
     def mask(
         self,
@@ -321,11 +295,10 @@ class DINOv3(BaseSSL):
         the iBOT head at the masked positions of the student (`mask_rec`).
 
         Args:
-            batch: global views at the keys (modalities [B, D, C, H, W],
-                "{modality}_dates" [B, D, 3], "ref_date" [B, 1, 3]), local views
-                (if any) likewise at "{key}_local".
+            batch: the views (modalities [B, D, C, H, W], "{modality}_dates"
+                [B, D, 3], "ref_date" [B, 1, 3]).
             ssl_phase: "pretrain", "probe" or "finetune".
-            view: "global" or "local", the views encoded.
+            view: "global" or "local", the type of the views.
             teacher: whether the module is the teacher.
             mask_rec: for the teacher, the iBOT masks of the student (grouped, see
                 `mask`).
@@ -343,8 +316,6 @@ class DINOv3(BaseSSL):
                 True = masked kept token (global views).
 
         """
-        batch = self.select_view(batch, view=view)
-
         x, x_cls = self.embed(batch)
         keep = self.keep_view(x, ssl_phase=ssl_phase, teacher=teacher)
         x, mask_rec, attn_mask = self.mask(

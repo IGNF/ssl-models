@@ -9,7 +9,7 @@ from torch import Tensor
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-from ssl_models.conf.augment import AugmentConfig
+from ssl_models.conf.augment import AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.conf.loss import MAELossConfig
 from ssl_models.conf.mask import MAEMaskConfig
@@ -28,6 +28,7 @@ class LitMAE(LitBase):
         # shared args
         dataset: DatasetConfig,
         augment: AugmentConfig,
+        augment_downstream: DownstreamAugmentConfig,
         mask: MAEMaskConfig,
         loss: MAELossConfig,
         fusion_mode: Literal["msgfm", "shared", "monotemp", "mod", "group"],
@@ -57,7 +58,11 @@ class LitMAE(LitBase):
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
     ) -> None:
-        super().__init__(dataset=dataset, augment=augment)
+        super().__init__(
+            dataset=dataset,
+            augment=augment,
+            augment_downstream=augment_downstream,
+        )
 
         loss = loss or MAELossConfig()
         match loss.name:
@@ -89,7 +94,7 @@ class LitMAE(LitBase):
         self.mu = {}
         self.cov_inv_sqrt = {}
         self.condition_mods = {
-            name_mod: mod.patch_size.mae**2
+            name_mod: mod.patch_size**2
             * (mod.bands if isinstance(mod.bands, int) else sum(map(len, mod.bands)))
             for name_mod, mod in self.dataset.inputs.items()
         }
@@ -144,6 +149,11 @@ class LitMAE(LitBase):
             rope_shift=rope_shift,
             rope_jitter=rope_jitter,
             rope_rescale=rope_rescale,
+            view_sizes=[
+                augment.sizes
+                for augments in self.augment.values()
+                for augment in augments.values()
+            ],
         )
 
         self.init_ema(
@@ -152,7 +162,9 @@ class LitMAE(LitBase):
             ema_momentum_end=ema_momentum_end,
         )
 
-        self.save_hyperparameters(ignore=["dataset", "augment", "mask", "loss"])
+        self.save_hyperparameters(
+            ignore=["dataset", "augment", "augment_downstream", "mask", "loss"],
+        )
 
     def compute_logs_rec(
         self,
@@ -205,11 +217,8 @@ class LitMAE(LitBase):
         weights = []
         for name_mod in pixels_rec:
             _, D = batch[name_mod].shape[:2]  # noqa: N806
-            H, W = (  # noqa: N806
-                self.model.grid_size[name_mod],
-                self.model.grid_size[name_mod],
-            )
-            P = batch[name_mod].shape[3] // H  # noqa: N806
+            P = self.dataset.inputs[name_mod].patch_size  # noqa: N806
+            H = W = batch[name_mod].shape[3] // P  # noqa: N806
 
             if self.condition:
                 target = rearrange(
@@ -281,10 +290,12 @@ class LitMAE(LitBase):
 
     def pretrain_step(
         self,
-        batch: dict[str, Tensor],
+        views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Pretraining step. Outside of training, the EMA model (if any) is used."""
+        """Pretraining step, on the batch of the global views. Outside of training, the
+        EMA model (if any) is used."""
+        batch = views["global"]
         if stage != "train" and self.ema_model is not None:
             model = self.ema_model
         else:
@@ -359,15 +370,15 @@ class LitMAE(LitBase):
             drop_last=False,
         )
 
+        augment = self.augment["pretrain"]["global"]
         for batch in data_loader:
             batch = self.trainer.strategy.batch_to_device(  # noqa: PLW2901
                 batch, self.device
             )
-            batch = self.augment(batch, random=False)  # noqa: PLW2901
+            batch = augment(batch, random=False)  # noqa: PLW2901
 
             for name_mod in self.dataset.inputs:
-                H = self.model.grid_size[name_mod]  # noqa: N806
-                P = batch[name_mod].shape[3] // H  # noqa: N806
+                P = self.dataset.inputs[name_mod].patch_size  # noqa: N806
 
                 target = rearrange(
                     batch[name_mod],

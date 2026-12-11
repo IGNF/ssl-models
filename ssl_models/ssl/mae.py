@@ -1,5 +1,6 @@
 """MAE module. Adapted from clay foundation model: https://github.com/Clay-foundation/model."""
 
+from collections.abc import Sequence
 from functools import partial
 from typing import Literal
 
@@ -63,6 +64,7 @@ class MAE(BaseSSL):
         rope_shift: float | None = None,
         rope_jitter: float | None = None,
         rope_rescale: float | None = None,
+        view_sizes: Sequence[dict[str, int]] = (),
     ) -> None:
         # encoder stacks (uniform drop path rate over all blocks), and decoder
         # stacks with the same block options
@@ -80,9 +82,6 @@ class MAE(BaseSSL):
             fusion_mode=fusion_mode,
             embed_dim=embed_dim,
             decoder_dim=decoder_dim,
-            patch_size={
-                name_mod: mod.patch_size.mae for name_mod, mod in dataset.inputs.items()
-            },
             transformer=partial(
                 transformer,
                 dim=embed_dim,
@@ -105,6 +104,7 @@ class MAE(BaseSSL):
             rope_shift=rope_shift,
             rope_jitter=rope_jitter,
             rope_rescale=rope_rescale,
+            view_sizes=view_sizes,
         )
         self.decoder_dim = decoder_dim
         self.shuffle_mods = fusion_mode == "msgfm"  # shuffling of modalities

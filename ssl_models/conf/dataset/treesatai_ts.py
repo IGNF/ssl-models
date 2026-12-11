@@ -4,12 +4,7 @@ from dataclasses import dataclass, field
 
 from hydra_zen import store
 
-from ssl_models.conf.dataset.utils import (
-    DatasetConfig,
-    InputRasterConfig,
-    PatchSizeConfig,
-    TargetConfig,
-)
+from ssl_models.conf.dataset.utils import DatasetConfig, InputRasterConfig, TargetConfig
 from ssl_models.dataset.treesatai_ts import TreeSatAITSDataset
 
 
@@ -37,7 +32,7 @@ class TreeSatAITSConfig(DatasetConfig):  # noqa: D101
     aerial: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=300,
-            patch_size=PatchSizeConfig(mae=20),
+            patch_size=20,
             bands=4,
             norm_bands=[1, 3],
             norm_fac=255.0,
@@ -46,7 +41,7 @@ class TreeSatAITSConfig(DatasetConfig):  # noqa: D101
     s2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=6,
-            patch_size=PatchSizeConfig(mae=2),
+            patch_size=2,
             bands=10,
             norm_bands=[4, 4, 2],
             num_dates=16,
@@ -57,7 +52,7 @@ class TreeSatAITSConfig(DatasetConfig):  # noqa: D101
     s1_asc: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=6,
-            patch_size=PatchSizeConfig(mae=2),
+            patch_size=2,
             bands=2,
             norm_bands=[1, 1],
             num_dates=4,
@@ -69,7 +64,7 @@ class TreeSatAITSConfig(DatasetConfig):  # noqa: D101
     s1_des: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=6,
-            patch_size=PatchSizeConfig(mae=2),
+            patch_size=2,
             bands=2,
             norm_bands=[1, 1],
             num_dates=4,

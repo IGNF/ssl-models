@@ -4,7 +4,11 @@ from dataclasses import dataclass, field
 
 from hydra_zen import store
 
-from ssl_models.conf.augment import AugmentConfig, DINOv3AugmentConfig
+from ssl_models.conf.augment import (
+    AugmentConfig,
+    DINOv3AugmentConfig,
+    DownstreamAugmentConfig,
+)
 from ssl_models.conf.loss import DINOv3LossConfig, MAELossConfig
 from ssl_models.conf.mask import DINOv3MaskConfig, MAEMaskConfig
 
@@ -18,6 +22,9 @@ class ModelConfig:
     `1 - 1 / (0.2 * nb of steps)`) to `ema_momentum_end` (constant if None), and
     at each epoch in probing / finetuning, with a constant momentum
     `1 - 1 / (0.2 * nb of epochs)`.
+
+    The augmentation is `augment` in pretraining (SSL models only, model-specific
+    config), and `augment_downstream` in probing / finetuning.
     """
 
     fusion_mode: str = "group"
@@ -25,6 +32,11 @@ class ModelConfig:
     use_date_enc: bool = True
     ema_momentum: float | None = None
     ema_momentum_end: float | None = None
+
+    augment: AugmentConfig = field(default_factory=AugmentConfig)
+    augment_downstream: DownstreamAugmentConfig = field(
+        default_factory=DownstreamAugmentConfig,
+    )
 
 
 @store(group="model", name="baseline_model")
@@ -38,8 +50,6 @@ class BaselineConfig(ModelConfig):  # noqa: D101
     keep_norm: bool = True
     use_ema: bool = True
     version: str = None
-
-    augment: AugmentConfig = field(default_factory=AugmentConfig)
 
 
 @store(group="model", name="mae_model")
@@ -68,7 +78,6 @@ class MAEConfig(ModelConfig):  # noqa: D101
     rope_jitter: float | None = None
     rope_rescale: float | None = None
 
-    augment: AugmentConfig = field(default_factory=AugmentConfig)
     mask: MAEMaskConfig = field(default_factory=MAEMaskConfig)
     loss: MAELossConfig = field(default_factory=MAELossConfig)
 

@@ -21,35 +21,27 @@ def build_module(
     """Build the Lightning module matching `model`, from scratch or from a checkpoint.
 
     When loading a checkpoint, hyperparameters come from the checkpoint, except the
-    configs ignored by `save_hyperparameters` (dataset, mask, loss, augment), which
-    are taken from the arguments.
+    configs ignored by `save_hyperparameters` (dataset, mask, loss, augmentations),
+    which are taken from the arguments.
     """
     match model:
         case MAEConfig():
             module_class = LitMAE
-            kwargs = {
-                "dataset": dataset,
-                "augment": model.augment,
-                "mask": model.mask,
-                "loss": model.loss,
-            }
+            kwargs = {"mask": model.mask, "loss": model.loss}
         case DINOv3Config():
             module_class = LitDINOv3
-            kwargs = {
-                "dataset": dataset,
-                "augment": model.augment,
-                "mask": model.mask,
-                "loss": model.loss,
-            }
+            kwargs = {"mask": model.mask, "loss": model.loss}
         case BaselineConfig():
             module_class = LitBaseline
-            kwargs = {
-                "dataset": dataset,
-                "augment": model.augment,
-            }
+            kwargs = {}
         case _:
             msg = f"Unknown model config {type(model).__name__}."
             raise TypeError(msg)
+    kwargs |= {
+        "dataset": dataset,
+        "augment": model.augment,
+        "augment_downstream": model.augment_downstream,
+    }
 
     if ckpt_path is None:
         kwargs = {**vars(model), **kwargs}
