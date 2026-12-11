@@ -2,17 +2,17 @@
 
 from dataclasses import dataclass, field
 
+from hydra_zen import store
+
 from ssl_models.conf.dataset.utils import (
     DatasetConfig,
     InputRasterConfig,
-    PatchSizeConfig,
     TargetRasterConfig,
-    register_dataset,
 )
 from ssl_models.dataset.pastis_hd import PASTISHDDataset
 
 
-@register_dataset("pastis_hd")
+@store(group="dataset", name="pastis_hd")
 @dataclass
 class PASTISHDConfig(DatasetConfig):  # noqa: D101
     rel_dir: str = "PASTIS-HD"
@@ -39,7 +39,7 @@ class PASTISHDConfig(DatasetConfig):  # noqa: D101
     spot: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=160,
-            patch_size=PatchSizeConfig(mae=16, mixmae=4),
+            patch_size=16,
             bands=3,
             norm_fac=255.0,
         ),
@@ -47,7 +47,7 @@ class PASTISHDConfig(DatasetConfig):  # noqa: D101
     s2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=16,
-            patch_size=PatchSizeConfig(mae=2, mixmae=1),
+            patch_size=2,
             bands=10,
             norm_bands=[4, 4, 2],
             num_dates=16,
@@ -57,7 +57,7 @@ class PASTISHDConfig(DatasetConfig):  # noqa: D101
     s1_asc: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=16,
-            patch_size=PatchSizeConfig(mae=2, mixmae=1),
+            patch_size=2,
             bands=[[0, 1]],
             norm_bands=[1, 1],
             num_dates=4,
@@ -68,7 +68,7 @@ class PASTISHDConfig(DatasetConfig):  # noqa: D101
     s1_des: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=16,
-            patch_size=PatchSizeConfig(mae=2, mixmae=1),
+            patch_size=2,
             bands=[[0, 1]],
             norm_bands=[1, 1],
             num_dates=4,

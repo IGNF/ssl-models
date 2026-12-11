@@ -22,16 +22,13 @@ def model_map():
         ("msgfm", "shared", "monotemp", "mod", "group"),
     ),
 )
-def test_mae(datasets_treesat, mask, model_map, model_size, fusion_mode):
+def test_mae(dataset_treesat, mask, model_map, model_size, fusion_mode):
     model_args = {
-        "datasets": datasets_treesat,
+        "dataset": dataset_treesat,
         "mask": mask,
         "fusion_mode": fusion_mode,
-        "model": "mae",
         "inter_depth": 0,
-        "num_levels": 1,
         "type_head": "attentive",
-        "interpolate": "nearest",
         "fac_abs_enc": 1.0,
         "fac_date_enc": 1.0,
     }
@@ -39,34 +36,29 @@ def test_mae(datasets_treesat, mask, model_map, model_size, fusion_mode):
 
 
 @pytest.mark.parametrize(
-    "model_size, type_head, interpolate, fac_abs_enc, fac_date_enc",
+    "model_size, type_head, fac_abs_enc, fac_date_enc",
     itertools.product(
         ("tiny",),
         ("attentive", "linear"),
-        ("nearest", "bilinear"),
         (1.0, 0.0),
         (1.0, 0.0),
     ),
 )
 def test_mae_arch(
-    datasets_treesat,
+    dataset_treesat,
     mask,
     model_map,
     model_size,
     type_head,
-    interpolate,
     fac_abs_enc,
     fac_date_enc,
 ):
     model_args = {
-        "datasets": datasets_treesat,
+        "dataset": dataset_treesat,
         "mask": mask,
         "fusion_mode": "mod",
-        "model": "mae",
         "inter_depth": 0,
-        "num_levels": 1,
         "type_head": type_head,
-        "interpolate": interpolate,
         "fac_abs_enc": fac_abs_enc,
         "fac_date_enc": fac_date_enc,
     }

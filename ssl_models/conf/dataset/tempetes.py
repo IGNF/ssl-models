@@ -2,12 +2,12 @@
 
 from dataclasses import dataclass, field
 
+from hydra_zen import store
+
 from ssl_models.conf.dataset.utils import (
     DatasetConfig,
     InputRasterConfig,
-    PatchSizeConfig,
     TargetRasterConfig,
-    register_dataset,
 )
 from ssl_models.dataset.tempetes import TempetesDataset
 
@@ -78,7 +78,7 @@ REMAPPED_CLASS_NAMES = [
 ]
 
 
-@register_dataset("tempetes")
+@store(group="dataset", name="tempetes")
 @dataclass
 class TempetesConfig(DatasetConfig):  # noqa: D101
     rel_dir: str = "Tempetes"
@@ -109,7 +109,7 @@ class TempetesConfig(DatasetConfig):  # noqa: D101
     pleiades: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=256,
-            patch_size=PatchSizeConfig(mae=16, mixmae=4),
+            patch_size=16,
             bands=[[0, 1, 2, 3]],
             norm_bands=[1, 3],
             norm_fac=5000.0,
@@ -118,7 +118,7 @@ class TempetesConfig(DatasetConfig):  # noqa: D101
     s2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=16,  # 16 px for a 256 px pleiades patch, 25 px for 512 px
-            patch_size=PatchSizeConfig(mae=4, mixmae=4),
+            patch_size=4,
             bands=10,
             norm_bands=[4, 4, 2],
             num_dates=16,

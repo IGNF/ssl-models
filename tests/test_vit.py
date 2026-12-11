@@ -44,7 +44,7 @@ def test_drop_path():
 )
 def test_transformer(ffn, norm, layerscale_init):
     torch.manual_seed(0)
-    dim, heads, num_dates, grid_size = 64, 4, 2, 3
+    dim, heads = 64, 4
     model = Transformer(
         dim=dim,
         depth=2,
@@ -54,11 +54,11 @@ def test_transformer(ffn, norm, layerscale_init):
         layerscale_init=layerscale_init,
         drop_path=0.1,
     )
-    rope = Rope(head_dim=dim // heads)(2, num_dates, grid_size).flatten(1, 2)
-    x = torch.randn(2, num_dates * grid_size**2, dim, requires_grad=True)
-    mask = torch.ones(2, num_dates * grid_size**2, dtype=torch.bool)
+    rope = Rope(head_dim=dim // heads)(batch_size=2, num_dates=1, grid_size=3)
+    x = torch.randn(2, 9, dim, requires_grad=True)
+    mask = torch.ones(2, 9, dtype=torch.bool)
     mask[0, -3:] = False
-    out = model(x, rope, mask)
+    out = model(x, rope.flatten(1, 2), mask)
     assert out.shape == x.shape
     assert torch.isfinite(out).all()
     out.sum().backward()

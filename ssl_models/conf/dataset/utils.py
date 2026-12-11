@@ -1,6 +1,5 @@
 """Base classes for modality and single dataset."""
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from math import gcd
 
@@ -12,18 +11,6 @@ ALLOWED_TARGETS = [
     "segment",
     "change_detect",
 ]
-
-
-@dataclass
-class PatchSizeConfig:
-    """Patch size config."""
-
-    mae: int = MISSING
-    mixmae: int = MISSING
-    dinov2_imagenat: int = 14
-    dinov2_sat: int = 16
-    dofa: int = 16
-    croma: int = 8
 
 
 @dataclass
@@ -45,7 +32,7 @@ class InputConfig:
     """Generic input modality config."""
 
     image_size: int = MISSING
-    patch_size: PatchSizeConfig = MISSING
+    patch_size: int = MISSING  # of the MAE / DINOv3 models (baselines: their own)
     name_group: str | None = None
 
 
@@ -169,21 +156,3 @@ class DatasetConfig:
         }
 
         self.groups = self._set_groups()
-
-
-DATASETS: dict[str, type[DatasetConfig]] = {}
-
-ConfigDecorator = Callable[[type[DatasetConfig]], type[DatasetConfig]]
-
-
-def register_dataset(name: str) -> ConfigDecorator:
-    """Register a dataset config under the name used in `name_datasets`."""
-
-    def decorator(config_class: type[DatasetConfig]) -> type[DatasetConfig]:
-        if name in DATASETS:
-            msg = f"Dataset {name} is already registered."
-            raise ValueError(msg)
-        DATASETS[name] = config_class
-        return config_class
-
-    return decorator
