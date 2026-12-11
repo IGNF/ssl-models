@@ -148,7 +148,7 @@ class LitBase(LightningModule, ABC):
         schedule to set the group's lr to 0 over the first `freeze_pct` steps.
         """
         opt = self.trainer.opt
-        names = {id(param): name for name, param in self.model.named_parameters()}
+        names = {id(param): name for name, param in self.named_parameters()}
         groups = {}
         for idx, base_group in enumerate(self.base_param_groups(lr)):
             for param in base_group["params"]:

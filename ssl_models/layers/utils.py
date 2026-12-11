@@ -152,21 +152,19 @@ def ungroup_mods(  # noqa: PLR0912
 
 
 def reshape_encoding(encoding: Tensor, grid_size: int) -> Tensor:
-    """Reshape encoding for a modality, based on grid size."""
+    """Resample an encoding over the full extent to the grid size of a modality.
+
+    The encoding is averaged over the patches, after an interpolation to a multiple
+    of the grid size if needed (e.g. if the grid is finer than the encoding).
+    """
     encoding = encoding.reshape((1,) * (5 - encoding.ndim) + encoding.shape)
-    encoding = encoding.expand(
-        (
-            *encoding.shape[:-3],
-            max(grid_size, encoding.shape[-3]),  # max is for num_dates=1
-            max(grid_size, encoding.shape[-2]),
-            encoding.shape[-1],
-        ),
+    if encoding.shape[-3] == 1:  # constant over the extent (e.g. one date per image)
         # N.B.: expand returns just another view of data and does not clone it,
         # so inplace operations should not be performed after it
-    )
-    if encoding.shape[-3] % grid_size:
+        encoding = encoding.expand(*encoding.shape[:-3], grid_size, grid_size, -1)
+    elif encoding.shape[-3] % grid_size:
         B = encoding.shape[0]  # noqa: N806
-        resize = grid_size * round(encoding.shape[-3] / float(grid_size))
+        resize = grid_size * max(round(encoding.shape[-3] / grid_size), 1)
         encoding = rearrange(encoding, "b d h w c -> (b d) c h w")
         encoding = F.interpolate(encoding, (resize,) * 2, mode="bilinear")
         encoding = rearrange(encoding, "(b d) c h w -> b d h w c", b=B)
