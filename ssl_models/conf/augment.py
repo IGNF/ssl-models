@@ -64,25 +64,19 @@ class DINOv3AugmentConfig(AugmentConfig):
 
     transform: TransformConfig = field(
         default_factory=lambda: TransformConfig(
-            ratio=[3 / 4, 4 / 3],
             jitter_prob=0.8,
             brightness=0.2,
             contrast=0.2,
         ),
     )
     global_view: ViewConfig = field(
-        default_factory=lambda: ViewConfig(
-            num_views=2,
-            scale=[0.566, 1.0],
-            blur_probs=[1.0, 0.1],
-        ),
+        default_factory=lambda: ViewConfig(num_views=2),
     )
     local_view: ViewConfig = field(
         default_factory=lambda: ViewConfig(
             num_views=8,
             size_ratio=0.4375,
-            scale=[0.224, 0.566],
-            blur_probs=[0.5],
+            scale=[0.4375, 0.4375],
         ),
     )
 
