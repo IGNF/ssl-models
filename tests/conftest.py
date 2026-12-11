@@ -1,5 +1,6 @@
 import pytest
 
+from ssl_models.conf.augment import AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.bdfv2 import BDFV2Config
 from ssl_models.conf.dataset.circa import CircaConfig
 from ssl_models.conf.dataset.flair import FLAIRConfig
@@ -16,6 +17,16 @@ from tests import TEST_DATA_DIR
 @pytest.fixture()
 def dataset_treesat():
     return TreeSatAITSConfig(rel_dir="")
+
+
+@pytest.fixture()
+def augment():
+    return AugmentConfig()
+
+
+@pytest.fixture()
+def augment_downstream():
+    return DownstreamAugmentConfig()
 
 
 @pytest.fixture()

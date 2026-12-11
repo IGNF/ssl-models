@@ -4,23 +4,26 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from ssl_models.train.augment import Augment
+from ssl_models.train.augment import Augment, view_size
 
 
-def fake_dataset(sizes, targets=(), rescale_elev=(), local_sizes=None):
-    """Minimal dataset config: inputs {name: image size}, raster targets."""
-    local_sizes = local_sizes or sizes
+def fake_dataset(sizes, targets=(), rescale_elev=(), patch_size=2):
+    """Minimal dataset config: inputs {name: image size} (the first one being the ref
+    input), raster targets."""
     inputs = {
         name: SimpleNamespace(
             image_size=size,
-            local_size=local_sizes[name],
+            patch_size=patch_size,
             rescale_elev=name in rescale_elev,
         )
         for name, size in sizes.items()
     }
     targets = {name: SimpleNamespace() for name in targets}
     return SimpleNamespace(
-        inputs=inputs, targets=targets, rasters={**inputs, **targets}
+        inputs=inputs,
+        targets=targets,
+        rasters={**inputs, **targets},
+        ref_input=next(iter(inputs), None),
     )
 
 
@@ -36,32 +39,48 @@ def coordinate_batch(sizes, batch_size=3, num_dates=2):
     return batch
 
 
-def test_crops_aligned_across_modalities():
+def test_view_size():
+    assert view_size(300, 20, 112 / 256) == 140  # multiple of the patch size
+    assert view_size(6, 2, 112 / 256) == 4  # at least 2 patches
+    assert view_size(2, 2, 112 / 256) == 2  # or the image size if smaller
+    assert view_size(16, 2, 3) == 48
+    # image size kept as is for a ratio of 1 (baselines have their own patch sizes)
+    assert view_size(224, 20, 1.0) == 224
+
+
+@pytest.mark.parametrize(
+    "size_ratio, scale, sizes",
+    [
+        (1.0, [0.57, 1.0], {"high": 150, "low": 6}),
+        (0.4, [0.22, 0.57], {"high": 60, "low": 4}),
+    ],
+)
+def test_crops_aligned_across_modalities(size_ratio, scale, sizes):
     """The same box is applied to all modalities, whatever their size."""
     torch.manual_seed(0)
     augment = Augment(
-        fake_dataset({"high": 150, "low": 6}, local_sizes={"high": 60, "low": 4}),
-        num_global=2,
-        global_scale=[0.32, 1.0],
-        num_local=2,
-        local_scale=[0.05, 0.32],
+        fake_dataset({"high": 150, "low": 6}),
+        num_views=2,
+        size_ratio=size_ratio,
+        scale=scale,
+        ratio=[3 / 4, 4 / 3],
     )
     out = augment(coordinate_batch({"high": 300, "low": 30}))
-    for suffix in ("", "_local"):
-        high, low = out[f"high{suffix}"], out[f"low{suffix}"]
-        # 2 views of 3 samples, stacked along the batch dimension
-        assert high.shape[0] == low.shape[0] == 2 * 3
-        high_pooled = F.adaptive_avg_pool2d(high.flatten(1, 2), low.shape[-1])
-        # flips / transposition consistent, coordinates match up to resampling
-        assert torch.allclose(high_pooled, low.flatten(1, 2), atol=0.1)
-        # dates are augmented consistently
-        assert torch.equal(high[:, 0], high[:, 1])
+    high, low = out["high"], out["low"]
+    # 2 views of 3 samples, stacked along the batch dimension
+    assert high.shape == (2 * 3, 2, 2, sizes["high"], sizes["high"])
+    assert low.shape == (2 * 3, 2, 2, sizes["low"], sizes["low"])
+    high_pooled = F.adaptive_avg_pool2d(high.flatten(1, 2), low.shape[-1])
+    # flips / transposition consistent, coordinates match up to resampling
+    assert torch.allclose(high_pooled, low.flatten(1, 2), atol=0.1)
+    # dates are augmented consistently
+    assert torch.equal(high[:, 0], high[:, 1])
 
 
 def test_views_stacked_sample_major():
     """Views are stacked sample-major, other entries repeated per view."""
     torch.manual_seed(0)
-    augment = Augment(fake_dataset({"a": 16}), num_global=3, global_scale=[0.3, 1])
+    augment = Augment(fake_dataset({"a": 16}), num_views=3, scale=[0.55, 1.0])
     batch = coordinate_batch({"a": 32}, batch_size=2)
     batch["a_dates"] = torch.arange(2 * 2 * 3).reshape(2, 2, 3)
     out = augment(batch)
@@ -77,10 +96,11 @@ def test_views_stacked_sample_major():
 
 def test_crop_scale():
     torch.manual_seed(0)
-    augment = Augment(fake_dataset({}))
-    theta = augment.sample_boxes(1000, (0.05, 0.32), "cpu")
+    augment = Augment(fake_dataset({}), ratio=[3 / 4, 4 / 3])
+    theta = augment.sample_boxes(1000, (0.2, 0.6), "cpu")
+    # side fractions, squared to get the area fractions
     area = theta[:, 0, 0] * theta[:, 1, 1]
-    assert area.min() >= 0.05 - 1e-6 and area.max() <= 0.32 + 1e-6
+    assert area.min() >= 0.2**2 - 1e-6 and area.max() <= 0.6**2 + 1e-6
     # boxes stay inside the image
     assert (theta[:, 0, 2].abs() + theta[:, 0, 0] <= 1 + 1e-6).all()
     assert (theta[:, 1, 2].abs() + theta[:, 1, 1] <= 1 + 1e-6).all()
@@ -100,12 +120,12 @@ def test_jitter_blur():
 @pytest.mark.parametrize("interpolate", ("nearest", "bilinear"))
 @pytest.mark.parametrize("random", (True, False))
 def test_default_view_is_resize(interpolate, random):
-    """Without flips, the default (single global) view is a plain resize."""
+    """Without flips, the default (single) view is a plain resize."""
     augment = Augment(fake_dataset({"a": 10}), interpolate=interpolate, flip=False)
     batch = {"a": torch.rand(2, 3, 4, 20, 20), "a_dates": torch.zeros(2, 3, 3)}
     out = augment(batch, random=random)
     expected = F.interpolate(batch["a"].flatten(0, 1), size=10, mode=interpolate)
-    assert torch.equal(out["a"], expected.unflatten(0, (2, 3)))
+    assert torch.allclose(out["a"], expected.unflatten(0, (2, 3)), atol=1e-6)
     assert out["a_dates"] is batch["a_dates"]  # other keys kept
 
 
@@ -117,8 +137,8 @@ def test_view_not_random():
         jitter_prob=1.0,
         brightness=0.2,
         contrast=0.2,
-        global_scale=[0.1, 0.5],
-        global_blur_probs=[1.0],
+        scale=[0.3, 0.7],
+        blur_probs=[1.0],
     )
     batch = {"a": torch.rand(2, 1, 3, 64, 64)}
     out = augment(batch, random=False)
@@ -128,9 +148,7 @@ def test_view_not_random():
 def test_view_targets_aligned():
     """Raster targets get the same crop and flips as the inputs."""
     torch.manual_seed(0)
-    augment = Augment(
-        fake_dataset({"img": 16}, targets=("seg",)), global_scale=[0.3, 1.0]
-    )
+    augment = Augment(fake_dataset({"img": 16}, targets=("seg",)), scale=[0.55, 1.0])
     batch = coordinate_batch({"img": 64, "seg": 32}, num_dates=1)
     out = augment(batch, random=True)
 
@@ -152,27 +170,28 @@ def test_rescale_elev():
     assert torch.equal(out["rgb"], batch["rgb"])
 
 
-def test_local_views_keys():
-    """Local views at `{key}_local` (dates and raster targets included)."""
+@pytest.mark.parametrize("random", (True, False))
+@pytest.mark.parametrize("size_ratio, size_img, size_seg", [(0.5, 8, 16), (2, 32, 64)])
+def test_view_targets_resized(size_ratio, size_img, size_seg, random):
+    """Raster targets are resized by the same factor as the ref input, keeping their
+    classes and dtype."""
+    torch.manual_seed(0)
     augment = Augment(
-        fake_dataset({"img": 16}, targets=("seg",), local_sizes={"img": 8}),
-        num_global=2,
-        num_local=3,
+        fake_dataset({"img": 16}, targets=("seg",)),
+        num_views=3,
+        size_ratio=size_ratio,
+        scale=[0.5, 1.0],
     )
-    batch = coordinate_batch({"img": 32, "seg": 32}, batch_size=2, num_dates=1)
-    batch["img_dates"] = torch.zeros(2, 1, 3)
-    out = augment(batch)
-
-    assert set(out) == {
-        "img",
-        "seg",
-        "img_dates",
-        "img_local",
-        "seg_local",
-        "img_dates_local",
+    batch = {
+        "img": torch.rand(2, 1, 3, 32, 32),
+        "img_dates": torch.zeros(2, 1, 3),
+        "seg": torch.randint(-1, 5, (2, 1, 1, 32, 32)),
     }
-    assert out["img"].shape == (2 * 2, 1, 2, 16, 16)
-    assert out["seg"].shape == (2 * 2, 1, 2, 32, 32)
-    assert out["img_local"].shape == (3 * 2, 1, 2, 8, 8)
-    assert out["img_dates_local"].shape == (3 * 2, 1, 3)
-    assert out["seg_local"].shape == (3 * 2, 1, 2, 32, 32)  # native size
+    out = augment(batch, random=random)
+
+    assert set(out) == set(batch)
+    assert out["img"].shape == (3 * 2, 1, 3, size_img, size_img)
+    assert out["img_dates"].shape == (3 * 2, 1, 3)
+    assert out["seg"].shape == (3 * 2, 1, 1, size_seg, size_seg)
+    assert out["seg"].dtype == batch["seg"].dtype
+    assert set(out["seg"].unique().tolist()) <= set(range(-1, 5))
