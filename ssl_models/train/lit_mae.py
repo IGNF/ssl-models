@@ -172,7 +172,7 @@ class LitMAE(LitBase):
         """Samples probed in pretraining: one in `probe_every_n_samples` of the
         batch (at least the first one)."""
         return {
-            name_mod: batch[name_mod][:: self.trainer.probe_every_n_samples]
+            name_mod: batch[name_mod][:: self.trainer.opt.probe_every_n_samples]
             for name_mod in batch
         }
 

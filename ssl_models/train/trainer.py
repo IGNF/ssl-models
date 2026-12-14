@@ -47,7 +47,6 @@ class SSLTrainer(pl.Trainer):
         self.per_class_stages = run.per_class_stages
         self.log_confusion_matrix = run.log_confusion_matrix
         self._check_per_class_options()
-        self.probe_every_n_samples = run.probe_every_n_samples
 
         # read by the lightning module to configure the optimization
         self.opt = opt

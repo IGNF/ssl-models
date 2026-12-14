@@ -45,6 +45,7 @@ class OptPretrainConfig(OptConfig):  # noqa: D101
     base_lr: float = 3e-5
     epochs: int = 20
     batch_size: int = 32
+    probe_every_n_samples: int = 4
 
 
 @store(group="opt_pretrain", name="dinov3_pretrain")
@@ -95,9 +96,14 @@ class OptFinetuneConfig(OptConfig):
 
 @store(group="opt_posttrain", name="default_posttrain")
 @dataclass
-class OptPosttrainConfig(OptFinetuneConfig):
+class OptPosttrainConfig(OptConfig):
     """Post-training optimizer config: a second finetuning fit, from the finetuned
     weights, on the post-training view (see `DownstreamAugmentConfig`)."""
 
+    base_lr: float = 1e-5
     epochs: int = 0  # no post-training by default
+    batch_size: int = 16
+    final_lr_ratio: float = 1e-7
     monitor: str | None = None
+    patience: int | None = 20
+    detach_backbone: bool = False

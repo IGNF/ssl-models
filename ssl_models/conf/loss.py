@@ -15,7 +15,10 @@ class MAELossConfig:
 
 @dataclass
 class DINOv3LossConfig:
-    """DINO + iBOT + KoLeo losses and heads.
+    """DINO + iBOT + Gram + KoLeo losses and heads.
+
+    The Gram loss, anchoring the patch similarities of the student to those of
+    the EMA teacher, is always logged, and off by default (`w_gram` = 0).
 
     See `ssl_models.train.lit_dino.LitDINOv3`.
     """
@@ -33,4 +36,5 @@ class DINOv3LossConfig:
     teacher_temp_warmup_pct: float = 0.3
     w_dino: float = 1.0
     w_ibot: float = 1.0
+    w_gram: float = 0.0
     w_koleo: float = 0.1

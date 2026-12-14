@@ -1,7 +1,7 @@
 """Base lightning module"""
 
 import copy
-from abc import ABC
+from abc import ABC, abstractmethod
 from functools import partial
 from typing import Literal
 
@@ -458,6 +458,14 @@ class LitBase(LightningModule, ABC):
             "log_preds": log_preds,
             "log_targets": log_targets,
         }
+
+    @abstractmethod
+    def pretrain_step(
+        self,
+        views: dict[str, dict[str, Tensor]],
+        stage: Literal["train", "val", "test"],
+    ) -> dict[str, Tensor]:
+        return
 
     def shared_step(
         self,

@@ -1,4 +1,4 @@
-"""DINO, iBOT and KoLeo losses of DINOv3-style pretraining.
+"""DINO, iBOT, Gram and KoLeo losses of DINOv3-style pretraining.
 
 The teacher targets are centered by Sinkhorn-Knopp, distributed across processes.
 Losses and targets are computed in float32, outside of autocast.
@@ -134,6 +134,37 @@ def ibot_loss(
         log_probs = F.log_softmax(student_logits.float() / student_temp, dim=-1)
         ce = -(teacher_probs.float() * log_probs).sum(dim=-1)  # [M]
         return (ce * weights).sum() / weights.sum().clamp(min=1e-12)
+
+
+def gram_loss(
+    student: dict[str, Tensor],
+    teacher: dict[str, Tensor],
+    weights: dict[str, Tensor],
+) -> Tensor:
+    """Gram anchoring: squared error between the cosine similarities of the patch
+    tokens of the student and those of the teacher, within each sequence.
+
+    Args:
+        student: {modality: [B, D, L, C]} student patch tokens.
+        teacher: {modality: [B, D, L, C]} teacher patch tokens of the same views.
+        weights: {modality: [B, D]} weights of the sequences.
+
+    Returns:
+        The weighted mean over the sequences of the mean squared error between
+        their [L, L] similarity matrices.
+
+    """
+    device = next(iter(weights.values())).device
+    with torch.autocast(device_type=device.type, enabled=False):
+        loss, total = torch.zeros((), device=device), torch.zeros((), device=device)
+        for name_mod, x in student.items():
+            x = F.normalize(x.float(), dim=-1)
+            y = F.normalize(teacher[name_mod].float(), dim=-1)
+            gram_x, gram_y = x @ x.transpose(-1, -2), y @ y.transpose(-1, -2)
+            mse = (gram_x - gram_y).square().mean(dim=(-1, -2))  # [B, D]
+            loss = loss + (mse * weights[name_mod]).sum()
+            total = total + weights[name_mod].sum()
+        return loss / total.clamp(min=1e-12)
 
 
 def koleo_loss(x: Tensor, num_global: int, eps: float = 1e-8) -> Tensor:

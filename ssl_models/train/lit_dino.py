@@ -1,7 +1,9 @@
-"""Lightning module for DINOv3-style pretraining (DINO + iBOT + KoLeo).
+"""Lightning module for DINOv3-style pretraining (DINO + iBOT + Gram + KoLeo).
 
 The student is trained on masked global views and local views, against an EMA
-teacher that sees the unmasked global views. The global and local views come
+teacher that sees the unmasked global views. The EMA teacher is also the Gram
+teacher: the Gram loss anchors the patch similarities of the student to its own,
+within each (band group, date) of the global views. The global and local views come
 from the shared augmentations (`ssl_models.train.augment.Augment`, with
 `DINOv3AugmentConfig`), with random crops, jitter, blur and flips. The DINOv3
 module (`self.model`) samples the masks and applies the DINO and iBOT heads;
@@ -10,7 +12,7 @@ use its heads (probed during pretraining), on the single view of the phase.
 The optimization is the shared one of `LitBase`, with the DINOv3 defaults of the
 `dinov3_pretrain` optimizer config, and the teacher is the shared EMA model,
 updated at each step; the teacher temperature schedule is set here. The DINO,
-iBOT and KoLeo losses, with distributed Sinkhorn-Knopp centering, come from
+iBOT, Gram and KoLeo losses, with distributed Sinkhorn-Knopp centering, come from
 `ssl_models.layers.loss`.
 """
 
@@ -24,7 +26,13 @@ from ssl_models.conf.augment import DINOv3AugmentConfig, DownstreamAugmentConfig
 from ssl_models.conf.dataset.utils import DatasetConfig
 from ssl_models.conf.loss import DINOv3LossConfig
 from ssl_models.conf.mask import DINOv3MaskConfig
-from ssl_models.layers.loss import dino_loss, ibot_loss, koleo_loss, sinkhorn_knopp
+from ssl_models.layers.loss import (
+    dino_loss,
+    gram_loss,
+    ibot_loss,
+    koleo_loss,
+    sinkhorn_knopp,
+)
 from ssl_models.ssl.dino import (
     dinov3_base,
     dinov3_huge_plus,
@@ -138,10 +146,12 @@ class LitDINOv3(LitBase):
         self.teacher_temp_end = loss.teacher_temp_end
         self.teacher_temp_warmup_pct = loss.teacher_temp_warmup_pct
         self.teacher_temp = loss.teacher_temp_start  # set at each train batch start
-        self.w_dino, self.w_ibot, self.w_koleo = loss.w_dino, loss.w_ibot, loss.w_koleo
+        self.w_dino, self.w_ibot = loss.w_dino, loss.w_ibot
+        self.w_gram, self.w_koleo = loss.w_gram, loss.w_koleo
         # losses on the views of the augmentation, stacked sample-major
         self.dino_loss = partial(dino_loss, num_global=num_global, num_local=num_local)
         self.ibot_loss = ibot_loss
+        self.gram_loss = gram_loss
         self.koleo_loss = partial(koleo_loss, num_global=num_global)
 
         self.save_hyperparameters(
@@ -203,7 +213,7 @@ class LitDINOv3(LitBase):
         teacher_global: dict[str, Tensor | None],
         stage: Literal["train", "val", "test"],
     ) -> tuple[Tensor, dict[str, Tensor], dict[str, Tensor | float]]:
-        """Compute DINO / iBOT / KoLeo losses from the outputs of the student on
+        """Compute DINO / iBOT / Gram / KoLeo losses from the outputs of the student on
         the global (`student_global`) and local (`student_local`, None if no local
         view) views, and of the teacher on the global views (`teacher_global`),
         stacked sample-major ([B * n, ...]).
@@ -226,11 +236,17 @@ class LitDINOv3(LitBase):
             teacher_ibot,
             self.student_temp,
         )
+        loss_gram = self.gram_loss(
+            student_global["patch"],
+            teacher_global["patch"],
+            student_global["gram_weights"],
+        )
         loss_koleo = self.koleo_loss(student_global["cls"])
 
         loss_rec = (
             self.w_dino * loss_dino
             + self.w_ibot * loss_ibot
+            + self.w_gram * loss_gram
             + self.w_koleo * loss_koleo
         )
         self.metrics[f"loss_rec_{stage}"].update(loss_rec)
@@ -239,6 +255,7 @@ class LitDINOv3(LitBase):
             "loss_dino_global": loss_dino_global,
             "loss_dino_local": loss_dino_local,
             "loss_ibot": loss_ibot,
+            "loss_gram": loss_gram,
             "loss_koleo": loss_koleo,
         }
         teacher_stats = self.teacher_stats(teacher_dino)

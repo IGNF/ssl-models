@@ -7,7 +7,8 @@ pooling of the CLS tokens of the kept (not dropped) modalities / dates.
 
 As for MAE, the module samples its masks (iBOT masks, dropped modalities /
 dates) and applies its pretraining heads (DINO on the image-level embeddings,
-iBOT on the masked patch tokens): `forward` returns the logits of the losses.
+iBOT on the masked patch tokens): `forward` returns the logits of the losses,
+and the patch tokens of the Gram loss.
 """
 
 from collections.abc import Sequence
@@ -282,6 +283,52 @@ class DINOv3(BaseSSL):
 
         return ibot, ibot_weights
 
+    def compute_gram(
+        self,
+        x: dict[str, Tensor],
+        keep: dict[str, Tensor] | None,
+        view: Literal["global", "local"] = "global",
+    ) -> tuple[dict[str, Tensor] | None, dict[str, Tensor] | None]:
+        """Patch tokens of the Gram loss, by (band group, date) of each modality,
+        and the weights of these sequences in the loss.
+
+        The kept sequences are weighted by 1 / number of kept sequences of their
+        image, the dropped ones by 0: each image has the same total weight,
+        whatever its number of kept sequences.
+
+        Args:
+            x: encoded patch tokens (grouped).
+            keep: kept tokens (grouped, see `keep_view`), None if all are kept.
+            view: "global" or "local", the views encoded (Gram loss on global views
+                only).
+
+        Returns:
+            {modality: [B, D, L, C]} patch tokens and {modality: [B, D]} weights of
+            their sequences (None, None for local views).
+
+        """
+        if view != "global":
+            return None, None
+
+        x = self.ungroup(x)
+        if keep is None:
+            keep = {
+                name_mod: torch.ones(x_mod.shape[:2], device=x_mod.device)
+                for name_mod, x_mod in x.items()
+            }
+        else:
+            # whole sequences are kept or dropped: [B, D, L, 1] -> [B, D]
+            keep = {
+                name_mod: keep_mod[:, :, 0, 0].float()
+                for name_mod, keep_mod in self.ungroup(keep).items()
+            }
+        num_kept = sum(keep_mod.sum(dim=1) for keep_mod in keep.values())  # [B]
+        gram_weights = {
+            name_mod: keep_mod / num_kept[:, None]
+            for name_mod, keep_mod in keep.items()
+        }
+        return x, gram_weights
+
     def forward(
         self,
         batch: dict[str, Tensor],
@@ -319,6 +366,10 @@ class DINOv3(BaseSSL):
                 views),
             "mask_rec": {group: [B, L, 1]} bool iBOT masks, grouped as the tokens,
                 True = masked kept token (global views),
+            "patch": {modality: [B, D, L, C]} patch tokens of the Gram loss
+                (global views),
+            "gram_weights": {modality: [B, D]} weights of their sequences in the
+                Gram loss (global views),
             "logits": the logits of the heads, on detached features (as in
                 probing).
 
@@ -339,6 +390,7 @@ class DINOv3(BaseSSL):
             cls = self.reduce_cls(x_cls, keep)
             dino = self.dino_head(cls)
             ibot, ibot_weights = self.compute_ibot(x_enc, mask_rec, view=view)
+            patch, gram_weights = self.compute_gram(x_enc, keep, view=view)
 
             return {
                 "dino": dino,
@@ -346,6 +398,8 @@ class DINOv3(BaseSSL):
                 "ibot_weights": ibot_weights,
                 "cls": cls,
                 "mask_rec": mask_rec,
+                "patch": patch,
+                "gram_weights": gram_weights,
                 "logits": logits,
             }
 
