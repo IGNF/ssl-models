@@ -1,6 +1,5 @@
 """COSIA-Histo dataset module."""
 
-from copy import copy
 from pathlib import Path
 from typing import Literal
 
@@ -34,7 +33,6 @@ class COSIAHistoDataset(GenericDataset):
         stage: Literal["train", "val", "test"],
         random_dates: bool,
         random_crop: bool,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
         **kwargs,  # noqa: ARG002, ANN003
     ) -> None:
         super().__init__(
@@ -43,16 +41,6 @@ class COSIAHistoDataset(GenericDataset):
             random_dates=random_dates,
             random_crop=random_crop,
         )
-        self.ssl_phase = ssl_phase
-
-        if self.ssl_phase == "pretrain":
-            # Targets are unused in pretraining and may be missing for some patches.
-            self.dataset = copy(dataset)
-            self.dataset.rasters = {
-                name_mod: mod
-                for name_mod, mod in dataset.rasters.items()
-                if name_mod not in dataset.targets
-            }
 
         self.root_dir = Path(root_dir)
         self.gpkg_dir = (
@@ -175,12 +163,13 @@ class COSIAHistoDataset(GenericDataset):
             meta["pan_dates"] = self.default_dates
 
         target_path = self.target_paths[idx]
-        # Unannotated patches have no label path.
-        if self.ssl_phase != "pretrain" and isinstance(target_path, str):
+        # Unannotated patches have no label path (their targets are then missing).
+        if isinstance(target_path, str):
             target_path = self._resolve_raster_path(target_path)
             for name_target in self.dataset.targets:
                 meta[f"{name_target}_path"] = target_path
-                meta[f"{name_target}_dates"] = self.default_dates
+        for name_target in self.dataset.targets:
+            meta[f"{name_target}_dates"] = self.default_dates
 
         return meta
 
@@ -192,9 +181,6 @@ class COSIAHistoDataset(GenericDataset):
     ) -> dict[str, np.ndarray]:
         """Remap classes and set reference date."""
         for name_target, lut in self.class_remap_luts.items():
-            if name_target not in inputs:
-                continue
-
             mask = inputs[name_target]
             target_missing = self.target_missing[name_target]
             remapped = np.full(mask.size, target_missing, dtype=np.int64)
