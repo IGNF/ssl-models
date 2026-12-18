@@ -1,4 +1,4 @@
-"""DINO, iBOT, Gram and KoLeo losses of DINOv3-style pretraining.
+"""DINO, iBOT, Gram, KoLeo and SIGReg losses of DINOv3-style pretraining.
 
 The teacher targets are centered by Sinkhorn-Knopp, distributed across processes.
 Losses and targets are computed in float32, outside of autocast.
@@ -189,3 +189,56 @@ def koleo_loss(x: Tensor, num_global: int, eps: float = 1e-8) -> Tensor:
             idx = dots.argmax(dim=2, keepdim=True)
         dist_nn = (x - x.gather(1, idx.expand_as(x))).norm(dim=-1)
         return -torch.log(dist_nn + eps).mean()
+
+
+def sigreg_loss(
+    x: Tensor,
+    num_global: int,
+    num_slices: int = 1024,
+    num_points: int = 17,
+    t_max: float = 5.0,
+) -> Tensor:
+    """SIGReg regularizer of LeJEPA (https://arxiv.org/abs/2511.08544): distance of
+    the embeddings to an isotropic Gaussian N(0, I), within each global crop.
+
+    The embeddings are projected on random directions (slices), resampled at each
+    call. On each slice, the Epps-Pulley statistic compares their empirical
+    characteristic function (ECF), over the batches of all processes, with that of
+    N(0, 1): N * integral of |ECF(t) - exp(-t^2 / 2)|^2 * exp(-t^2 / 2) dt.
+
+    Contrary to KoLeo, the embeddings are not normalized: their scale matters.
+
+    Args:
+        x: [B * num_global, C] student embeddings of global crops, stacked
+            sample-major.
+        num_global: number of global crops per sample.
+        num_slices: number of random directions.
+        num_points: number of integration points in [0, t_max].
+        t_max: the integral is over [-t_max, t_max] (the integrand is even).
+
+    Returns:
+        The mean statistic over the slices and global crops.
+
+    """
+    with torch.autocast(device_type=x.device.type, enabled=False):
+        x = x.float().unflatten(0, (-1, num_global)).transpose(0, 1)
+        B, C = x.shape[1:]  # noqa: N806
+        num_total = _all_reduce(torch.tensor(float(B), device=x.device))
+
+        # same directions on all processes: a sum of Gaussians is Gaussian
+        slices = _all_reduce(torch.randn(C, num_slices, device=x.device))
+        slices = F.normalize(slices, dim=0)
+
+        t = torch.linspace(0, t_max, num_points, device=x.device)
+        x_t = (x @ slices)[..., None] * t  # [num_global, B, num_slices, num_points]
+        # real and imaginary parts [2, num_global, num_slices, num_points]
+        ecf = torch.stack([x_t.cos().mean(dim=1), x_t.sin().mean(dim=1)])
+        # value over all processes, gradient through the local embeddings: averaged
+        # over processes by DDP, it is the gradient of the global statistic
+        ecf_total = _all_reduce(ecf.detach() * B) / num_total
+        ecf = ecf + (ecf_total - ecf).detach()
+
+        ecf_normal = torch.exp(-t.square() / 2)
+        err = (ecf[0] - ecf_normal).square() + ecf[1].square()
+        integral = 2 * torch.trapezoid(err * ecf_normal, t, dim=-1)
+        return num_total * integral.mean()

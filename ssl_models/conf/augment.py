@@ -72,14 +72,14 @@ class DINOv3AugmentConfig(AugmentConfig):
     global_view: ViewConfig = field(
         default_factory=lambda: ViewConfig(
             num_views=2,
-            scale=[0.33, 1.0],
+            scale=[0.5, 1.0],
         ),
     )
     local_view: ViewConfig = field(
         default_factory=lambda: ViewConfig(
             num_views=8,
             size_ratio=0.4375,
-            scale=[0.146, 0.4375],
+            scale=[0.218, 0.4375],
         ),
     )
 
@@ -92,8 +92,8 @@ class DownstreamAugmentConfig:
 
     transform: TransformConfig = field(default_factory=TransformConfig)
     finetune_view: ViewConfig = field(
-        default_factory=lambda: ViewConfig(scale=[0.33, 1.0]),
+        default_factory=lambda: ViewConfig(scale=[0.5, 1.0]),
     )
     posttrain_view: ViewConfig = field(
-        default_factory=lambda: ViewConfig(size_ratio=3),
+        default_factory=lambda: ViewConfig(size_ratio=2),
     )

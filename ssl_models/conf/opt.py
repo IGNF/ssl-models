@@ -92,6 +92,7 @@ class OptFinetuneConfig(OptConfig):
     monitor: str | None = None
     patience: int | None = 20
     detach_backbone: bool = False
+    init_from_ema: bool = True
 
 
 @store(group="opt_posttrain", name="default_posttrain")

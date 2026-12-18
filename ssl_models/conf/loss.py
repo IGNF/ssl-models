@@ -15,10 +15,12 @@ class MAELossConfig:
 
 @dataclass
 class DINOv3LossConfig:
-    """DINO + iBOT + Gram + KoLeo losses and heads.
+    """DINO + iBOT + Gram + KoLeo / SIGReg losses and heads.
 
     The Gram loss, anchoring the patch similarities of the student to those of
-    the EMA teacher, is always logged, and off by default (`w_gram` = 0).
+    the EMA teacher, is always logged, and off by default (`w_gram` = 0). So is
+    SIGReg (`w_sigreg` = 0), an alternative to KoLeo to spread the image-level
+    embeddings (to use instead of it, with `w_koleo` = 0).
 
     See `ssl_models.train.lit_dino.LitDINOv3`.
     """
@@ -38,3 +40,4 @@ class DINOv3LossConfig:
     w_ibot: float = 1.0
     w_gram: float = 0.0
     w_koleo: float = 0.1
+    w_sigreg: float = 0.0
