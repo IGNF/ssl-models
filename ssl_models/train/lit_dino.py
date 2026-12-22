@@ -113,9 +113,10 @@ class LitDINOv3(LitBase):
             "rope_jitter": rope_jitter,
             "rope_rescale": rope_rescale,
             "view_sizes": [
-                augment.sizes
+                sizes
                 for augments in self.augment.values()
                 for augment in augments.values()
+                for sizes in augment.sizes
             ],
             "fac_date_enc": 1.0 if use_date_enc else 0.0,
             "dino_prototypes": loss.dino_prototypes,

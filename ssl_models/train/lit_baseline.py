@@ -113,7 +113,7 @@ class LitBaseline(LitBase):
             name_mod: mod.image_size for name_mod, mod in self.dataset.inputs.items()
         }
         augments = self.augment[self.trainer.ssl_phase].values()
-        if any(augment.sizes != image_sizes for augment in augments):
+        if any(augment.sizes != [image_sizes] for augment in augments):
             msg = "Baselines need views at the image sizes (fixed grid sizes)."
             raise ValueError(msg)
 

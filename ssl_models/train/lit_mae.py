@@ -150,9 +150,10 @@ class LitMAE(LitBase):
             rope_jitter=rope_jitter,
             rope_rescale=rope_rescale,
             view_sizes=[
-                augment.sizes
+                sizes
                 for augments in self.augment.values()
                 for augment in augments.values()
+                for sizes in augment.sizes
             ],
         )
 
