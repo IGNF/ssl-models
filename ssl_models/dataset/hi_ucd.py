@@ -19,7 +19,7 @@ class HiUCDDataset(GenericDataset):
         root_dir: Path,
         stage: Literal["train", "val", "test"],
         random_crop: bool,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         **kwargs,  # noqa: ARG002, ANN003
     ) -> None:
         super().__init__(

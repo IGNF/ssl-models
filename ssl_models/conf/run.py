@@ -30,6 +30,7 @@ class RunConfig:  # noqa: D101
     )
     per_class_stages: list[str] = field(default_factory=lambda: ["val", "test"])
     log_confusion_matrix: bool = True
+    probe_every_n_samples: int = 4
     use_clearml: bool = True
     clearml_project_name: str = "ssl"
     clearml_tags: list[str] = field(default_factory=lambda: ["multimodal", "hydra"])

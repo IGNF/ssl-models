@@ -135,7 +135,7 @@ class DINOv3(BaseSSL):
         x: dict[str, Tensor],
         mask_rec: dict[str, Tensor] | None,
         keep: dict[str, Tensor] | None,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         view: Literal["global", "local"],
         teacher: bool,
     ) -> tuple[dict[str, Tensor], dict[str, Tensor] | None, dict[str, Tensor] | None]:
@@ -283,10 +283,11 @@ class DINOv3(BaseSSL):
     def forward(
         self,
         batch: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         view: Literal["global", "local"] = "global",
         teacher: bool = False,
         mask_rec: dict[str, Tensor] | None = None,
+        detach: bool = False,
     ) -> dict[str, Tensor | dict[str, Tensor] | None]:
         """Forward pass for DINOv3 module, on one view.
 
@@ -297,14 +298,16 @@ class DINOv3(BaseSSL):
         Args:
             batch: the views (modalities [B, D, C, H, W], "{modality}_dates"
                 [B, D, 3], "ref_date" [B, 1, 3]).
-            ssl_phase: "pretrain", "probe" or "finetune".
+            ssl_phase: "pretrain", "finetune" or "posttrain".
             view: "global" or "local", the type of the views.
             teacher: whether the module is the teacher.
             mask_rec: for the teacher, the iBOT masks of the student (grouped, see
                 `mask`).
+            detach: in finetuning / post-training, heads on detached features
+                (probing).
 
         Returns:
-            In probing / finetuning, "logits": the logits of the heads. In
+            In finetuning / post-training, "logits": the logits of the heads. In
             pretraining:
             "dino": [B, K] DINO logits,
             "cls": [B, C] image-level embeddings,
@@ -313,7 +316,9 @@ class DINOv3(BaseSSL):
             "ibot_weights": [M] weights of these tokens in the iBOT loss (global
                 views),
             "mask_rec": {group: [B, L, 1]} bool iBOT masks, grouped as the tokens,
-                True = masked kept token (global views).
+                True = masked kept token (global views),
+            "logits": the logits of the heads, on detached features (as in
+                probing).
 
         """
         x, x_cls = self.embed(batch)
@@ -327,6 +332,8 @@ class DINOv3(BaseSSL):
         x_enc, x_cls = self.encode(x, x_cls, rope, rope_cls, attn_mask)
 
         if ssl_phase == "pretrain":
+            logits = self.compute_logits(x_enc, x_cls, detach=True)
+
             cls = self.reduce_cls(x_cls, keep)
             dino = self.dino_head(cls)
             ibot, ibot_weights = self.compute_ibot(x_enc, mask_rec, view=view)
@@ -337,14 +344,12 @@ class DINOv3(BaseSSL):
                 "ibot_weights": ibot_weights,
                 "cls": cls,
                 "mask_rec": mask_rec,
-            }
-
-        elif ssl_phase in ("probe", "finetune"):
-            logits = self.compute_logits(x_enc, x_cls, ssl_phase=ssl_phase)
-
-            return {
                 "logits": logits,
             }
+
+        return {
+            "logits": self.compute_logits(x_enc, x_cls, detach=detach),
+        }
 
 
 def dinov3_tiny(**kwargs) -> DINOv3:  # noqa: ANN003

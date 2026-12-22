@@ -19,7 +19,7 @@ class S2NAIPDataset(GenericDataset):
         root_dir: Path,
         stage: Literal["train", "val", "test"],
         random_dates: bool,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         random_crop: bool,
         **kwargs,  # noqa: ARG002, ANN003
     ) -> None:

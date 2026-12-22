@@ -155,8 +155,9 @@ class BaseBaseline(Module, ABC):
     def compute_logits(
         self,
         x_enc: dict[str, Tensor],
+        detach: bool,
     ) -> dict[str, Tensor]:
-        """Compute logits."""
+        """Compute logits, on detached features if `detach` (probing)."""
         x_enc = self.ungroup(x_enc)
 
         ref_input = self.dataset.ref_input
@@ -193,13 +194,7 @@ class BaseBaseline(Module, ABC):
         for name_target, target in self.dataset.targets.items():
             match target.type_target:
                 case "segment" | "change_detect":
-                    logits[name_target] = self.heads[name_target](
-                        x_ref,
-                        ssl_phase="finetune",
-                    )
+                    logits[name_target] = self.heads[name_target](x_ref, detach)
                 case "multilabel_classif" | "classif":
-                    logits[name_target] = self.heads[name_target](
-                        x_enc,
-                        ssl_phase="finetune",
-                    )
+                    logits[name_target] = self.heads[name_target](x_enc, detach)
         return logits

@@ -18,7 +18,7 @@ torch.set_float32_matmul_precision(precision="medium")
 
 
 class LitBaseline(LitBase):
-    """Baseline module for probing and finetuning (no pretraining).
+    """Baseline module for finetuning and post-training (no pretraining).
 
     The baselines have fixed grid sizes: their views must be at the image sizes.
     """
@@ -113,7 +113,7 @@ class LitBaseline(LitBase):
             name_mod: mod.image_size for name_mod, mod in self.dataset.inputs.items()
         }
         augments = self.augment[self.trainer.ssl_phase].values()
-        if any(augment.sizes != image_sizes for augment in augments):
+        if any(augment.sizes != [image_sizes] for augment in augments):
             msg = "Baselines need views at the image sizes (fixed grid sizes)."
             raise ValueError(msg)
 
