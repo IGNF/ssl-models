@@ -1,1 +1,1 @@
-"""Init SSL modules."""
+"""SSL models (MAE, DINOv3) on the shared base."""

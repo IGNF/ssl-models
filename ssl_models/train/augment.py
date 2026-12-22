@@ -1,21 +1,21 @@
 """Geo-aligned multi-modal augmentation, on GPU, shared by all models.
 
-All modalities of a sample cover the same extent. For each view, a single box is
+An `Augment` makes the views of one type (e.g. the DINO global or local views,
+the finetuning view), at view sizes of `size_ratio` times the image sizes. All
+modalities of a sample cover the same extent. For each view, a single box is
 sampled in normalized coordinates and every modality is cropped with that box
-(`affine_grid` + `grid_sample`), then resampled to the view size of the
-modality (image size for global views, DINO local size for local views).
-Without crop, modalities are simply resized. Flips and transposition are drawn
-per sample and view, and shared by all modalities, dates and raster targets of
-the view. Elevation is then rescaled, and brightness/contrast jitter and blur are
-applied to the inputs.
+(`affine_grid` + `grid_sample`), then resampled to its view size. Without crop,
+modalities are simply resized. Flips and transposition are drawn per sample and
+view, and shared by all modalities, dates and raster targets of the view.
+Elevation is then rescaled, and brightness/contrast jitter and blur are applied
+to the inputs.
 
-The n views of a type are made by repeating each sample n times (sample-major,
+The n views are made by repeating each sample n times (sample-major,
 `out[k].unflatten(0, (B, n))`), then augmenting all rows at once: every random
-draw is per row, hence per view. Global views keep the keys of the batch, local
-views (if any) are at `{key}_local`.
+draw is per row, hence per view.
 
-Crops, jitter and blur are only applied when `random=True` (train stage), flips
-always (if enabled).
+Crops, jitter and blur are only applied when `random=True`, flips always (if
+enabled).
 """
 
 import math
@@ -30,46 +30,55 @@ from ssl_models.conf.dataset.utils import DatasetConfig
 REF_BLUR_SIZE = 224  # image size of reference for the blur sigma range
 
 
-def local_view_size(
+def view_size(
     image_size: int,
     patch_size: int,
-    local_ratio: float,
+    size_ratio: float,
     min_patches: int = 2,
 ) -> int:
-    """Local view size: image_size * local_ratio, as a multiple of patch_size."""
-    local_size = round(image_size * local_ratio / patch_size) * patch_size
-    return min(max(local_size, min_patches * patch_size), image_size)
+    """View size: the image size for a ratio of 1 (whatever the patch size, baselines
+    have their own), else image_size * size_ratio as a multiple of patch_size (at
+    least `min_patches` patches, or the image size if smaller)."""
+    if size_ratio == 1:
+        return image_size
+    size = round(image_size * size_ratio / patch_size) * patch_size
+    return max(size, min(min_patches * patch_size, image_size))
 
 
 class Augment:
-    """Single or multi-view augmentation of multi-modal, multi-temporal batches."""
+    """Views of one type of multi-modal, multi-temporal batches."""
 
     def __init__(  # noqa: PLR0913
         self,
         dataset: DatasetConfig,
+        num_views: int = 1,
+        size_ratio: float = 1.0,
+        scale: Sequence[float] = (1.0, 1.0),
+        blur_probs: Sequence[float] = (0.0,),
         interpolate: str = "bilinear",
         flip: bool = True,
-        ratio: Sequence[float] = (3 / 4, 4 / 3),
+        ratio: Sequence[float] = (1.0, 1.0),
         jitter_prob: float = 0.0,
         brightness: float = 0.0,
         contrast: float = 0.0,
         blur_sigma: Sequence[float] = (0.1, 2.0),
         blur_min_size: int = 32,
-        num_global: int = 1,
-        global_scale: Sequence[float] = (1.0, 1.0),
-        global_blur_probs: Sequence[float] = (0.0,),
-        num_local: int = 0,
-        local_scale: Sequence[float] = (0.05, 0.32),
-        local_blur_probs: Sequence[float] = (0.0,),
-        local_size_ratio: float = 0.4375,
     ) -> None:
-        """Set up augmentation, with `Augment(dataset, **vars(augment_config))`.
+        """Set up augmentation, with `Augment(dataset, **vars(transform),
+        **vars(view))` (see `ssl_models.conf.augment`).
 
         The defaults give a single view of the full extent (resize only), with
-        flips: parameters not in a config (e.g. `AugmentConfig`) keep these.
+        flips.
 
         Args:
-            dataset: dataset config (view sizes, elevation rescaling, targets).
+            dataset: dataset config (image and patch sizes, elevation rescaling,
+                targets).
+            num_views: number of views per sample.
+            size_ratio: view size / image size (see `view_size`).
+            scale: side fraction range of the crop boxes, squared to get the area
+                fraction range ([1, 1]: no crop).
+            blur_probs: blur probability of each view (the last value is used for
+                the remaining views).
             interpolate: interpolation mode of the inputs.
             flip: random flips and transposition.
             ratio: aspect ratio range of the crop boxes.
@@ -78,19 +87,12 @@ class Augment:
             contrast: contrast jitter amplitude.
             blur_sigma: blur sigma range, for a view size of `REF_BLUR_SIZE`.
             blur_min_size: no blur below this view size.
-            num_global: number of global views.
-            global_scale: area fraction range of the global crops ([1, 1]: no crop).
-            global_blur_probs: blur probability of each global view (the last value
-                is used for the remaining views).
-            num_local: number of local views.
-            local_scale: area fraction range of the local crops.
-            local_blur_probs: blur probability of each local view.
-            local_size_ratio: local view size / image size, for the modalities
-                without `local_size` (rounded to a multiple of the DINO patch size,
-                see `local_view_size`).
 
         """
         self.dataset = dataset
+        self.num_views = num_views
+        self.scale = tuple(scale)
+        self.blur_probs = tuple(blur_probs)
         self.interpolate = interpolate
         self.flip = flip
         self.ratio = tuple(ratio)
@@ -99,28 +101,9 @@ class Augment:
         self.contrast = contrast
         self.blur_sigma = tuple(blur_sigma)
         self.blur_min_size = blur_min_size
-        self.num_global = num_global
-        self.global_scale = tuple(global_scale)
-        self.global_blur_probs = tuple(global_blur_probs)
-        self.num_local = num_local
-        self.local_scale = tuple(local_scale)
-        self.local_blur_probs = tuple(local_blur_probs)
-        self.local_size_ratio = local_size_ratio
         self.sizes = {
-            "global": {
-                name_mod: mod.image_size for name_mod, mod in dataset.inputs.items()
-            },
-            "local": (
-                {
-                    name_mod: mod.local_size
-                    or local_view_size(
-                        mod.image_size, mod.patch_size.dino, local_size_ratio
-                    )
-                    for name_mod, mod in dataset.inputs.items()
-                }
-                if num_local
-                else {}
-            ),
+            name_mod: view_size(mod.image_size, mod.patch_size, size_ratio)
+            for name_mod, mod in dataset.inputs.items()
         }
 
     def sample_boxes(
@@ -130,7 +113,9 @@ class Augment:
         device: torch.device,
     ) -> Tensor:
         """Sample boxes as [B, 2, 3] affine matrices (output -> input coords)."""
-        area = torch.empty(batch_size, device=device).uniform_(*scale)
+        area = torch.empty(batch_size, device=device).uniform_(
+            scale[0] ** 2, scale[1] ** 2
+        )
         log_ratio = torch.empty(batch_size, device=device).uniform_(
             math.log(self.ratio[0]), math.log(self.ratio[1])
         )
@@ -156,7 +141,7 @@ class Augment:
         x = x.flatten(1, 2)
         if theta is None:
             if tuple(x.shape[-2:]) != tuple(size):
-                x = F.interpolate(x, size=size, mode=mode)
+                x = F.interpolate(x.float(), size=size, mode=mode)
             return x.unflatten(1, (D, C))
 
         grid = F.affine_grid(theta, (B, D * C, *size), align_corners=False)
@@ -236,127 +221,78 @@ class Augment:
         y = F.conv2d(y, kernel[:, None, :, None], groups=B * D * C)
         return y.reshape(B, D, C, H, W)
 
-    def make_views(  # noqa: PLR0913
+    def __call__(
         self,
         batch: dict[str, Tensor],
-        num_views: int,
-        scale: tuple[float, float],
-        blur_probs: tuple[float, ...],
-        is_global: bool,
-        random: bool,
+        random: bool = True,
     ) -> dict[str, Tensor]:
-        """Make n views per sample, stacked sample-major ([B * n, ...]).
+        """Make the n views of each sample, stacked sample-major ([B * n, ...]).
 
         All entries are first repeated n times per sample, then each row is
         augmented as one view: modalities resized/cropped to the view sizes, raster
-        targets transformed like the inputs (at their native size), other entries
-        (dates, labels, ...) left as repeated.
+        targets transformed like the inputs (resized by the same factor as the ref
+        input, to match the outputs of the segmentation heads), other entries (dates,
+        labels, ...) left as repeated.
 
         Args:
-            batch: batch [B, ...].
-            num_views: number of views per sample.
-            scale: area fraction range of the crop boxes ([1, 1]: no crop).
-            blur_probs: blur probability of view i: `blur_probs[i]`, the last value
-                being used for the remaining views.
-            is_global: global views (keys of the batch, image sizes) or local
-                views (keys `{key}_local`, local sizes).
+            batch: modalities [B, D, C, H, W], all covering the same extent, and
+                other entries (dates, targets, ...) with a leading batch dim.
             random: apply random crops, jitter and blur.
 
-        """
-        suffix = "" if is_global else "_local"
-        sizes = self.sizes["global"] if is_global else self.sizes["local"]
+        Returns:
+            Batch with the same keys as the input one, holding the n views of each
+            sample (`out[k].unflatten(0, (B, n))`), with the modalities
+            [B * n, D, C, size, size] at the view sizes.
 
-        x_ref = batch[next(iter(sizes))]
+        """
+        x_ref = batch[next(iter(self.sizes))]
         B, device = x_ref.shape[0], x_ref.device  # noqa: N806
-        if num_views > 1:
-            batch = {k: v.repeat_interleave(num_views, dim=0) for k, v in batch.items()}
+        n = self.num_views
+        if n > 1:
+            batch = {k: v.repeat_interleave(n, dim=0) for k, v in batch.items()}
         blur_prob = torch.tensor(
-            [blur_probs[min(idx, len(blur_probs) - 1)] for idx in range(num_views)],
+            [self.blur_probs[min(idx, len(self.blur_probs) - 1)] for idx in range(n)],
             device=device,
         ).repeat(B)  # [B * n], view-dependent
 
         theta = (
-            self.sample_boxes(B * num_views, scale, device=device)
-            if random and scale != (1.0, 1.0)
+            self.sample_boxes(B * n, self.scale, device=device)
+            if random and self.scale != (1.0, 1.0)
             else None
         )
         flips = (
-            torch.rand(B * num_views, 3, device=device) < 0.5  # noqa: PLR2004
+            torch.rand(B * n, 3, device=device) < 0.5  # noqa: PLR2004
             if self.flip
             else None
         )
 
         views = dict(batch)  # other entries (dates, ...) as repeated
         for name_mod, mod in self.dataset.inputs.items():
-            x = self.crop(
-                batch[name_mod],
-                theta,
-                (sizes[name_mod], sizes[name_mod]),
-                self.interpolate,
-            )
+            size = self.sizes[name_mod]
+            x = self.crop(batch[name_mod], theta, (size, size), self.interpolate)
             if flips is not None:
                 x = self.apply_flips(x, flips)
             if mod.rescale_elev:
                 x = self.rescale_elev(x)
             if random and self.jitter_prob:
                 x = self.jitter(x)
-            if random and blur_prob.any() and sizes[name_mod] >= self.blur_min_size:
+            if random and blur_prob.any() and size >= self.blur_min_size:
                 x = self.blur(x, blur_prob)
             views[name_mod] = x
 
         for name_target in self.dataset.targets:
-            raster = name_target in self.dataset.rasters
+            if name_target not in self.dataset.rasters:
+                continue
 
+            ref_input = self.dataset.ref_input
+            size = (
+                batch[name_target].shape[-1]
+                * self.sizes[ref_input]
+                // self.dataset.inputs[ref_input].image_size
+            )
             y = batch[name_target]
-            if theta is not None and raster:
-                y = self.crop(y, theta, tuple(y.shape[-2:]), "nearest").to(y.dtype)
-            if flips is not None and raster:
+            y = self.crop(y, theta, (size, size), "nearest").to(y.dtype)
+            if flips is not None:
                 y = self.apply_flips(y, flips)
             views[name_target] = y
-        return {f"{key}{suffix}": value for key, value in views.items()}
-
-    def __call__(
-        self,
-        batch: dict[str, Tensor],
-        random: bool = True,
-        multi_view: bool = True,
-    ) -> dict[str, Tensor]:
-        """Augment a batch into global (and local) views.
-
-        Args:
-            batch: modalities [B, D, C, H, W], all covering the same extent, and
-                other entries (dates, targets, ...) with a leading batch dim.
-            random: apply random crops, jitter and blur.
-            multi_view: make the `num_global` global and `num_local` local views,
-                otherwise a single global view.
-
-        Returns:
-            Batch with the same keys as the input one, holding the `num_global` global
-            views stacked sample-major (`out[k].unflatten(0, (B, num_global))`):
-            modalities [B * num_global, D, C, size, size] at the image sizes, raster
-            targets transformed, other entries repeated. With `num_local` > 0, the
-            local views are added likewise at `{key}_local` for all entries
-            (modalities at the local sizes, e.g. `{name_mod}_dates_local`), stacked
-            sample-major ([B * num_local, ...]). With a single global view and
-            no local view (default), a batch like the input one.
-
-        """
-        views = self.make_views(
-            batch,
-            self.num_global if multi_view else 1,
-            self.global_scale,
-            self.global_blur_probs,
-            is_global=True,
-            random=random,
-        )
-        if multi_view and self.num_local > 0:
-            local = self.make_views(
-                batch,
-                self.num_local,
-                self.local_scale,
-                self.local_blur_probs,
-                is_global=False,
-                random=random,
-            )
-            views.update(local)
         return views

@@ -82,7 +82,7 @@ def group_mods(
     return x
 
 
-def ungroup_mods(
+def ungroup_mods(  # noqa: PLR0912
     x_group: dict[str, Tensor],
     fusion_mode: Literal[
         "msgfm",
@@ -95,9 +95,14 @@ def ungroup_mods(
     ],
     groups: list[tuple],
     num_dates: dict[str, int],
-    grid_size: dict[str, int],
+    num_tokens: list[dict[str, int]],
 ) -> dict[str, Tensor]:
-    """Ungroup modality sequences."""
+    """Ungroup modality sequences.
+
+    The sequences of a group are split according to the numbers of tokens per date
+    of the modalities, those of `num_tokens` (e.g. of the patch tokens of the global
+    and local views, and of the CLS tokens) matching the length of the group sequence.
+    """
     match fusion_mode:
         case "msgfm" | "shared" | "monotemp" | "late-croma" | "inter-croma":
             dim = 0
@@ -118,9 +123,19 @@ def ungroup_mods(
         x = {}
         for name_group in x_group:
             name_mods = group_to_mods[name_group]
-            splits = [
-                num_dates[name_mod] * grid_size[name_mod] ** 2 for name_mod in name_mods
-            ]
+            for idx, _ in enumerate(num_tokens):
+                splits = [
+                    num_dates[name_mod] * num_tokens[idx][name_mod]
+                    for name_mod in name_mods
+                ]
+                if sum(splits) == x_group[name_group].shape[1]:
+                    break
+            else:
+                msg = (
+                    f"No numbers of tokens match the {x_group[name_group].shape[1]} "
+                    f"tokens of group {name_group}."
+                )
+                raise ValueError(msg)
             x_mods = torch.split(x_group[name_group], splits, dim=1)
             for name_mod, x_mod in zip(name_mods, x_mods):
                 x[name_mod] = x_mod
@@ -137,21 +152,19 @@ def ungroup_mods(
 
 
 def reshape_encoding(encoding: Tensor, grid_size: int) -> Tensor:
-    """Reshape encoding for a modality, based on grid size."""
+    """Resample an encoding over the full extent to the grid size of a modality.
+
+    The encoding is averaged over the patches, after an interpolation to a multiple
+    of the grid size if needed (e.g. if the grid is finer than the encoding).
+    """
     encoding = encoding.reshape((1,) * (5 - encoding.ndim) + encoding.shape)
-    encoding = encoding.expand(
-        (
-            *encoding.shape[:-3],
-            max(grid_size, encoding.shape[-3]),  # max is for num_dates=1
-            max(grid_size, encoding.shape[-2]),
-            encoding.shape[-1],
-        ),
+    if encoding.shape[-3] == 1:  # constant over the extent (e.g. one date per image)
         # N.B.: expand returns just another view of data and does not clone it,
         # so inplace operations should not be performed after it
-    )
-    if encoding.shape[-3] % grid_size:
+        encoding = encoding.expand(*encoding.shape[:-3], grid_size, grid_size, -1)
+    elif encoding.shape[-3] % grid_size:
         B = encoding.shape[0]  # noqa: N806
-        resize = grid_size * round(encoding.shape[-3] / float(grid_size))
+        resize = grid_size * max(round(encoding.shape[-3] / grid_size), 1)
         encoding = rearrange(encoding, "b d h w c -> (b d) c h w")
         encoding = F.interpolate(encoding, (resize,) * 2, mode="bilinear")
         encoding = rearrange(encoding, "(b d) c h w -> b d h w c", b=B)

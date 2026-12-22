@@ -7,26 +7,25 @@ from terratorch import BACKBONE_REGISTRY
 from torch import Tensor, nn
 from torch.nn import Module
 
-from ssl_models.baselines.base import BaseModule
-from ssl_models.conf.datasets import DatasetsConfig
+from ssl_models.baselines.base import BaseBaseline
+from ssl_models.conf.dataset.utils import DatasetConfig
 
 ORIG_BANDS = (0, 1, 2, 6, 8, 9)  # S2 bands included in original model
 
 
-class PrithviBaseline(BaseModule):
+class PrithviBaseline(BaseBaseline):
     """Baseline model based on Prithvi."""
 
     def __init__(
         self,
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
         backbone_size: Literal["base", "large"] = "large",
         version: str = "v2",
         freeze: bool = False,
         pretrained_path: str | None = None,
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         fusion_mode: Literal["mod"] = "mod",
-        add_date_enc: bool = True,
+        use_date_enc: bool = True,
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         keep_norm: bool = True,
@@ -36,7 +35,7 @@ class PrithviBaseline(BaseModule):
 
         Parameters
         ----------
-        datasets: DatasetsConfig
+        dataset: DatasetConfig
             The dataset config used in the probing/finetuning phase.
         backbone_size: str
             Backbone size to use. To choose in "base", "large".
@@ -48,11 +47,9 @@ class PrithviBaseline(BaseModule):
             Path to the location of the pretrained weights.
         type_head: str
             Segmentation head to use. Either "linear" or "attentive".
-        interpolate: str
-            Interpolation used in the image resizing before patchification.
         fusion_mode: str
             Fusion strategy. Necessarily "mod".
-        add_date_enc: bool
+        use_date_enc: bool
             Whether to add the date encodings to the embeddings.
         fac_date_enc: float
             Factor used to compute the date encodings.
@@ -68,11 +65,10 @@ class PrithviBaseline(BaseModule):
         self.backbone_size = backbone_size
         self.freeze = freeze
         self.type_head = type_head
-        self.interpolate = interpolate
         self.fusion_mode = fusion_mode
 
         self.pretrained_path = pretrained_path
-        self.add_date_enc = add_date_enc
+        self.use_date_enc = use_date_enc
         self.fac_date_enc = fac_date_enc
         self.date_dim = date_dim
         self.keep_norm = keep_norm
@@ -93,7 +89,7 @@ class PrithviBaseline(BaseModule):
                 raise ValueError(msg)
 
         self.std = 0.01
-        bands = datasets.dataset.inputs["s2"].bands
+        bands = dataset.inputs["s2"].bands
         self.bands = (
             list(range(bands))
             if isinstance(bands, int)
@@ -109,13 +105,12 @@ class PrithviBaseline(BaseModule):
             raise ValueError(msg)
 
         super().__init__(
-            datasets,
+            dataset,
             self.fusion_mode,
             self.patch_size,
             self.encoder_dim,
             self.type_head,
-            self.interpolate,
-            self.add_date_enc,
+            self.use_date_enc,
             self.fac_date_enc,
             self.date_dim,
             self.keep_norm,
@@ -135,7 +130,7 @@ class PrithviBaseline(BaseModule):
             ("base", "v1", False),
         ]
 
-        return (self.backbone_size, self.version, self.add_date_enc) in model_assoc
+        return (self.backbone_size, self.version, self.use_date_enc) in model_assoc
 
     def _build_backbone(self) -> Module:
         model_dict = {
@@ -145,7 +140,7 @@ class PrithviBaseline(BaseModule):
         }
 
         self.encoder = BACKBONE_REGISTRY.build(
-            model_dict[self.backbone_size, self.version, self.add_date_enc],
+            model_dict[self.backbone_size, self.version, self.use_date_enc],
             pretrained=True,
             ckpt_path=self.pretrained_path,
             num_frames=self.num_dates["s2"],
@@ -216,37 +211,26 @@ class PrithviBaseline(BaseModule):
     def forward(
         self,
         batch: dict[str, Tensor],
-        name_dataset: str,  # noqa: ARG002
         ssl_phase: Literal["pretrain", "probe", "finetune"],  # noqa: ARG002
-    ) -> tuple[
-        dict[str, Tensor] | None,
-        None,
-        None,
-        dict[str, Tensor] | None,
-        dict[str, Tensor] | None,
-    ]:
-        """Prithvi v1/v2 forward pass.
+    ) -> dict[str, dict[str, Tensor]]:
+        """Prithvi logits of the heads (probing / finetuning).
 
         Parameters
         ----------
         batch: dict
             Dictionary containing the data.
-        name_dataset: str
-            Dataset name (unused, kept for compatibility with MIM modules).
         ssl_phase: str
             SSL phase (pretrain, probe, finetune). Only probing and finetuning
             are needed for baselines.
 
         Returns
         -------
-        tuple: Prithvi's outputs.
+        dict: "logits", the logits of the heads, per target.
 
         """
-        batch = self.resize_and_rescale(batch)
-
         s2_input = batch["s2"].transpose(1, 2)  # (B, D, C, H, W) -> (B, C, D, H, W)
 
-        if self.add_date_enc:
+        if self.use_date_enc:
             features_prithvi = self.encoder(
                 x=s2_input,
                 temporal_coords=self.format_dates(batch["s2_dates"]),
@@ -261,4 +245,4 @@ class PrithviBaseline(BaseModule):
         x_enc["s2"] = output_prithvi
 
         logits = self.compute_logits(x_enc)
-        return batch, None, None, x_enc, logits
+        return {"logits": logits}

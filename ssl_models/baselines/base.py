@@ -10,24 +10,22 @@ from einops import rearrange
 from torch import Tensor
 from torch.nn import Module, ModuleDict
 
-from ssl_models.conf.dataset.utils import RasterConfig
-from ssl_models.conf.datasets import DatasetsConfig
+from ssl_models.conf.dataset.utils import DatasetConfig, RasterConfig
 from ssl_models.layers.head import ClassificationHead, PixelifyHead
 from ssl_models.layers.utils import encode_dates, group_mods, ungroup_mods
 
 
-class BaseModule(Module, ABC):
+class BaseBaseline(Module, ABC):
     """Base Module for baselines."""
 
     def __init__(
         self,
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
         fusion_mode: Literal["shared", "monotemp", "mod", "late-croma", "inter-croma"],
         patch_size: int,
         embed_dim: int,
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
-        add_date_enc: bool = True,
+        use_date_enc: bool = True,
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         keep_norm: bool = True,
@@ -35,19 +33,18 @@ class BaseModule(Module, ABC):
     ) -> None:
         super().__init__(**kwargs)
 
-        self.dataset = datasets.dataset
-        self.interpolate = interpolate
+        self.dataset = dataset
         self.type_head = type_head
         self.patch_size = patch_size
         self.fusion_mode = fusion_mode
         self.keep_norm = keep_norm
-        self.add_date_enc = add_date_enc
+        self.use_date_enc = use_date_enc
 
         self.num_bands = {
             name_mod: (
                 [mod.bands] if isinstance(mod.bands, int) else list(map(len, mod.bands))
             )
-            for name_mod, mod in datasets.dataset.inputs.items()
+            for name_mod, mod in dataset.inputs.items()
         }
 
         self.len_bands = {
@@ -103,7 +100,12 @@ class BaseModule(Module, ABC):
             fusion_mode=self.fusion_mode,
             groups=self.dataset.groups,
             num_dates=self.num_dates,
-            grid_size=self.grid_size,
+            num_tokens=[
+                {
+                    name_mod: self.grid_size[name_mod] ** 2
+                    for name_mod in self.grid_size
+                },
+            ],
         )
 
         self.enc_date_encoding = {
@@ -201,17 +203,3 @@ class BaseModule(Module, ABC):
                         ssl_phase="finetune",
                     )
         return logits
-
-    def resize_and_rescale(self, batch: dict[str, Tensor]) -> dict[str, Tensor]:
-        """Resize and/or rescale input rasters based on dataset config."""
-        for name_mod, mod in self.dataset.inputs.items():
-            batch[name_mod] = F.interpolate(
-                batch[name_mod].flatten(0, 1),
-                size=(mod.image_size,) * 2,
-                mode=self.interpolate,
-            ).unflatten(0, (-1, mod.num_dates))
-            if mod.rescale_elev:
-                batch[name_mod][:, :, 1:] = 30 * (
-                    batch[name_mod][:, :, :1] - batch[name_mod][:, :, 1:]
-                )
-        return batch

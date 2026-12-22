@@ -2,17 +2,13 @@
 
 from dataclasses import dataclass, field
 
-from ssl_models.conf.dataset.utils import (
-    DatasetConfig,
-    InputRasterConfig,
-    PatchSizeConfig,
-    TargetConfig,
-    register_dataset,
-)
+from hydra_zen import store
+
+from ssl_models.conf.dataset.utils import DatasetConfig, InputRasterConfig, TargetConfig
 from ssl_models.dataset.bdfv2 import BDFV2Dataset
 
 
-@register_dataset("bdfv2")
+@store(group="dataset", name="bdfv2")
 @dataclass
 class BDFV2Config(DatasetConfig):  # noqa: D101
     rel_dir: str = "BDFV2"
@@ -44,7 +40,7 @@ class BDFV2Config(DatasetConfig):  # noqa: D101
     aerial: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=250,
-            patch_size=PatchSizeConfig(mae=10, mixmae=2),
+            patch_size=10,
             bands=[[0, 1, 2, 3]],
             norm_bands=[3, 1],
             norm_fac=255.0,
@@ -53,7 +49,7 @@ class BDFV2Config(DatasetConfig):  # noqa: D101
     dem: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=250,
-            patch_size=PatchSizeConfig(mae=25, mixmae=5),
+            patch_size=25,
             bands=2,
             norm_fac=1000.0,
             rescale_elev=True,
@@ -62,7 +58,7 @@ class BDFV2Config(DatasetConfig):  # noqa: D101
     s2: InputRasterConfig = field(
         default_factory=lambda: InputRasterConfig(
             image_size=5,
-            patch_size=PatchSizeConfig(mae=1, mixmae=1),
+            patch_size=1,
             bands=10,
             norm_bands=[4, 4, 2],
             num_dates=12,

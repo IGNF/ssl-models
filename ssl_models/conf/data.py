@@ -2,16 +2,19 @@
 
 from dataclasses import dataclass
 
-from hydra_zen import store
+from hydra_zen import MISSING, store
 
 
+@store(group="data", name="default_data")
 @dataclass
-class DataConfig:  # noqa: D101
-    use_transform: bool = True
-    random_dates: bool = True
-    random_crop: bool = True
+class DataConfig:
+    """Data reading, used by the data module and datasets only.
+
+    `random_crop` and `random_dates` are read-time augmentations (train stage only),
+    GPU augmentations being set in the augment config.
+    """
+
+    root_dir: str = MISSING
     num_workers: int = 12
-
-
-data_store = store(group="data")
-data_store(DataConfig, name="default_data")
+    random_crop: bool = True
+    random_dates: bool = True

@@ -13,31 +13,30 @@ from torch.nn import LayerNorm, Module, ModuleDict
 from transformers import AutoConfig, Dinov2Config
 from transformers.models.dinov2.modeling_dinov2 import Dinov2Embeddings, Dinov2Encoder
 
-from ssl_models.baselines.base import BaseModule
+from ssl_models.baselines.base import BaseBaseline
 from ssl_models.baselines.utils import (
     filter_dict,
     get_imagenat_dinov2_state_dict,
     get_sat_dinov2_state_dict,
 )
-from ssl_models.conf.datasets import DatasetsConfig
+from ssl_models.conf.dataset.utils import DatasetConfig
 
 RGB_BANDS = 3
 
 
-class Dinov2Baseline(BaseModule):
+class Dinov2Baseline(BaseBaseline):
     """Baseline model based on DinoV2."""
 
     def __init__(
         self,
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
         backbone_size: Literal["small", "base", "large", "huge"],
         freeze: bool = False,
         pretrained_path: str | None = None,
         weight_source: Literal["imagenat", "sat"] = "imagenat",
         type_head: Literal["linear", "attentive"] = "attentive",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         fusion_mode: Literal["shared", "monotemp"] = "shared",
-        add_date_enc: bool = True,
+        use_date_enc: bool = True,
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         keep_norm: bool = True,
@@ -47,7 +46,7 @@ class Dinov2Baseline(BaseModule):
 
         Parameters
         ----------
-        datasets: DatasetsConfig
+        dataset: DatasetConfig
             The dataset config used in the probing/finetuning phase.
         backbone_size: str
             Backbone size to use. To choose in "small", "base", "large", "huge".
@@ -59,11 +58,9 @@ class Dinov2Baseline(BaseModule):
             Either "imagenat" (default) or "sat".
         type_head: str
             Segmentation head to use. Either "linear" or "attentive".
-        interpolate: str
-            Interpolation used in the image resizing before patchification.
         fusion_mode: str
             Fusion strategy. Either "shared" or "monotemp".
-        add_date_enc: bool
+        use_date_enc: bool
             Whether to add date encodings to the embeddings.
         fac_date_enc: float
             Factor used to compute the date encodings.
@@ -75,16 +72,15 @@ class Dinov2Baseline(BaseModule):
             Arguments to pass to `BaseModel` constructor.
 
         """
-        self.dataset = datasets.dataset
+        self.dataset = dataset
         self.type_head = type_head
-        self.interpolate = interpolate
         self.fusion_mode = fusion_mode
         self.weight_source = weight_source
         self.pretrained_path = pretrained_path
         self.backbone_size = backbone_size
         self.std = 0.01
         self.keep_norm = keep_norm
-        self.add_date_enc = add_date_enc
+        self.use_date_enc = use_date_enc
         self.fac_date_enc = fac_date_enc
         self.date_dim = date_dim
 
@@ -122,13 +118,12 @@ class Dinov2Baseline(BaseModule):
             raise ValueError(msg)
 
         super().__init__(
-            datasets,
+            dataset,
             self.fusion_mode,
             self.patch_size,
             self.embed_dim,
             self.type_head,
-            self.interpolate,
-            self.add_date_enc,
+            self.use_date_enc,
             self.fac_date_enc,
             self.date_dim,
             self.keep_norm,
@@ -375,34 +370,23 @@ class Dinov2Baseline(BaseModule):
     def forward(
         self,
         batch: dict[str, Tensor],
-        name_dataset: str,  # noqa: ARG002
         ssl_phase: Literal["pretrain", "probe", "finetune"],  # noqa: ARG002
-    ) -> tuple[
-        dict[str, Tensor] | None,
-        None,
-        None,
-        dict[str, Tensor] | None,
-        dict[str, Tensor] | None,
-    ]:
-        """Dinov2 forward pass.
+    ) -> dict[str, dict[str, Tensor]]:
+        """DinoV2 logits of the heads (probing / finetuning).
 
         Parameters
         ----------
         batch: dict
             Dictionary containing the data.
-        name_dataset: str
-            Dataset name (unused, kept for compatibility with MIM modules).
         ssl_phase: str
             SSL phase (pretrain, probe, finetune). Only probing and finetuning
             are needed for baselines.
 
         Returns
         -------
-        tuple: DinoV2's outputs.
+        dict: "logits", the logits of the heads, per target.
 
         """
-        batch = self.resize_and_rescale(batch)
-
         group_batch = self.group(batch)
 
         x_enc, dates = {}, {}
@@ -420,9 +404,9 @@ class Dinov2Baseline(BaseModule):
             x_enc[name_mod] = x_mod
             dates[name_mod] = batch[f"{name_mod}_dates"]
 
-        if self.add_date_enc:
+        if self.use_date_enc:
             ref_date = batch["ref_date"]
             x_enc = self._add_date_encodings(x_enc, dates, ref_date)
 
         logits = self.compute_logits(x_enc)
-        return batch, None, None, x_enc, logits
+        return {"logits": logits}

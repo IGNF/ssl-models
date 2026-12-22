@@ -29,11 +29,9 @@ class GenericDataset(Dataset, ABC):
         self,
         dataset: DatasetConfig,
         stage: Literal["train", "val", "test"],
-        use_transform: bool,
         random_dates: bool = False,
         random_crop: bool = False,
     ) -> None:
-        self.use_transform = use_transform
         self.dataset = dataset
         self.random_dates = random_dates and stage == "train"
         self.random_crop = random_crop and stage == "train"
@@ -78,7 +76,11 @@ class GenericDataset(Dataset, ABC):
 
     @abstractmethod
     def build_meta(self, idx: int) -> dict:
-        """Return paths and dates of each modality for the sample `idx`."""
+        """Return paths and dates of each modality for the sample `idx`.
+
+        A raster target may have no path (sample without label): it is then filled
+        with its `missing_val`, ignored by the losses and metrics.
+        """
 
     def postprocess(
         self,
@@ -101,7 +103,7 @@ class GenericDataset(Dataset, ABC):
             start_gcd = None
         inputs = self.preprocess_rasters(meta, start_gcd=start_gcd)
         inputs = self.postprocess(inputs, meta, idx)
-        return self.transform_rasters(inputs)
+        return inputs
 
     def __len__(self) -> int:
         """Return length of dataset."""
@@ -114,7 +116,8 @@ class GenericDataset(Dataset, ABC):
     ) -> dict[str, np.ndarray]:
         """Read raster inputs."""
         if any(
-            f"{name_mod}_path" not in meta or f"{name_mod}_dates" not in meta
+            f"{name_mod}_dates" not in meta
+            or (f"{name_mod}_path" not in meta and name_mod not in self.dataset.targets)
             for name_mod in self.dataset.rasters
         ):
             msg = "A modality is missing in meta data."
@@ -156,7 +159,7 @@ class GenericDataset(Dataset, ABC):
         inputs = {}
         for name_mod, mod in self.dataset.rasters.items():
             input_mod, dates_mod = self.preprocess_raster(
-                meta[f"{name_mod}_path"],
+                meta.get(f"{name_mod}_path", None),
                 meta[f"{name_mod}_dates"],
                 meta.get(f"{name_mod}_mask", None),
                 meta.get(f"{name_mod}_h5_name", None),
@@ -172,7 +175,7 @@ class GenericDataset(Dataset, ABC):
 
     def preprocess_raster(  # noqa: PLR0915, C901
         self,
-        path_mod: Path,
+        path_mod: Path | None,
         dates_mod: np.ndarray,
         mask: Path | None,
         h5_name: str | None,
@@ -184,9 +187,10 @@ class GenericDataset(Dataset, ABC):
         mask_threshold: float,  # threshold on mask percentage cover
         norm_fac: float | None,
         log_scale: bool,
+        missing_val: int | None = None,  # targets only
         **kwargs,  # noqa: ARG002, ANN003
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Read raster modality."""
+        """Read raster modality, or fill a target without path with `missing_val`."""
         slices = (
             slice(start[0], end[0]),
             slice(start[1], end[1]),
@@ -197,6 +201,9 @@ class GenericDataset(Dataset, ABC):
             if isinstance(bands, int)
             else [idx for band in bands for idx in band]
         )
+        if path_mod is None:
+            shape = (num_dates, len(bands), end[0] - start[0], end[1] - start[1])
+            return np.full(shape, missing_val, dtype=np.float32), dates_mod
         use_mask = (mask_threshold / 100.0) < 1.0
         mask_mod = None  # by default, no mask is used
 
@@ -272,38 +279,3 @@ class GenericDataset(Dataset, ABC):
             input_mod /= norm_fac
 
         return input_mod, dates_mod
-
-    def transform_rasters(
-        self,
-        inputs: dict[str, np.ndarray],
-    ) -> dict[str, np.ndarray]:
-        """Transform model rasters."""
-        if self.use_transform:
-            if self.rng.choice([True, False]):
-                inputs.update(
-                    {
-                        name_mod: np.flip(inputs[name_mod], axis=2)
-                        for name_mod in self.dataset.rasters
-                    },
-                )
-            if self.rng.choice([True, False]):
-                inputs.update(
-                    {
-                        name_mod: np.flip(inputs[name_mod], axis=3)
-                        for name_mod in self.dataset.rasters
-                    },
-                )
-            if self.rng.choice([True, False]):
-                inputs.update(
-                    {
-                        name_mod: np.swapaxes(inputs[name_mod], 2, 3)
-                        for name_mod in self.dataset.rasters
-                    },
-                )
-            inputs.update(
-                {
-                    name_mod: np.ascontiguousarray(inputs[name_mod])
-                    for name_mod in self.dataset.rasters
-                },
-            )
-        return inputs

@@ -7,24 +7,23 @@ from terratorch import BACKBONE_REGISTRY
 from torch import Tensor
 from torch.nn import Module
 
-from ssl_models.baselines.base import BaseModule
-from ssl_models.conf.datasets import DatasetsConfig
+from ssl_models.baselines.base import BaseBaseline
+from ssl_models.conf.dataset.utils import DatasetConfig
 
 
-class TerramindBaseline(BaseModule):
+class TerramindBaseline(BaseBaseline):
     """Baseline model based on Terramind."""
 
     def __init__(
         self,
-        datasets: DatasetsConfig,
+        dataset: DatasetConfig,
         backbone_size: str = "large",
         version: str = "v1",
         freeze: bool = False,
         pretrained_path: str | None = None,
         type_head: Literal["linear", "attentive"] = "linear",
-        interpolate: Literal["nearest", "bilinear", "bicubic"] = "nearest",
         fusion_mode: Literal["mod"] = "shared",
-        add_date_enc: bool = False,
+        use_date_enc: bool = False,
         fac_date_enc: float = 1.0,
         date_dim: int = 8,
         keep_norm: bool = True,
@@ -34,7 +33,7 @@ class TerramindBaseline(BaseModule):
 
         Parameters
         ----------
-        datasets: DatasetsConfig
+        dataset: DatasetConfig
             The dataset config used in the probing/finetuning phase.
         backbone_size: str
             Backbone size to use. To choose in "base", "large".
@@ -46,11 +45,9 @@ class TerramindBaseline(BaseModule):
             Path to the location of the pretrained weights.
         type_head: str
             Segmentation head to use. Either "linear" or "attentive".
-        interpolate: str
-            Interpolation used in the image resizing before patchification.
         fusion_mode: str
             Fusion strategy. Necessarily "shared".
-        add_date_enc: bool
+        use_date_enc: bool
             Whether to add the date encodings to the embeddings.
         fac_date_enc: float
             Factor used to compute the date encodings.
@@ -62,17 +59,16 @@ class TerramindBaseline(BaseModule):
             Arguments to pass to `BaseModel` constructor.
 
         """
-        self.dataset = datasets.dataset
+        self.dataset = dataset
         self.backbone_size = backbone_size
         self.version = version
         self.freeze = freeze
 
         self.pretrained_path = pretrained_path
         self.type_head = type_head
-        self.interpolate = interpolate
         self.fusion_mode = fusion_mode
 
-        self.add_date_enc = add_date_enc
+        self.use_date_enc = use_date_enc
         self.fac_date_enc = fac_date_enc
         self.date_dim = date_dim
         self.keep_norm = keep_norm
@@ -93,13 +89,12 @@ class TerramindBaseline(BaseModule):
                 raise ValueError(msg)
 
         super().__init__(
-            datasets,
+            dataset,
             self.fusion_mode,
             self.patch_size,
             self.encoder_dim,
             self.type_head,
-            self.interpolate,
-            self.add_date_enc,
+            self.use_date_enc,
             self.fac_date_enc,
             self.date_dim,
             self.keep_norm,
@@ -231,34 +226,23 @@ class TerramindBaseline(BaseModule):
     def forward(
         self,
         batch: dict[str, Tensor],
-        name_dataset: str,  # noqa: ARG002
         ssl_phase: Literal["pretrain", "probe", "finetune"],  # noqa: ARG002
-    ) -> tuple[
-        dict[str, Tensor] | None,
-        None,
-        None,
-        dict[str, Tensor] | None,
-        dict[str, Tensor] | None,
-    ]:
-        """Terramind v1 forward pass.
+    ) -> dict[str, dict[str, Tensor]]:
+        """Terramind logits of the heads (probing / finetuning).
 
         Parameters
         ----------
         batch: dict
             Dictionary containing the data.
-        name_dataset: str
-            Dataset name (unused, kept for compatibility with MIM modules).
         ssl_phase: str
             SSL phase (pretrain, probe, finetune). Only probing and finetuning
             are used for baselines.
 
         Returns
         -------
-        tuple: Terramind's outputs.
+        dict: "logits", the logits of the heads, per target.
 
         """
-        batch = self.resize_and_rescale(batch)
-
         x_smashed = self._smash_dates(batch)
         x_smashed = self.group(x_smashed)
 
@@ -267,7 +251,7 @@ class TerramindBaseline(BaseModule):
         x_enc = features_terramind[-1]
         x_enc = self._unsmash_dates(x_enc)
 
-        if self.add_date_enc:
+        if self.use_date_enc:
             dates = {}
             for name_mod in self.dataset.inputs:
                 dates[name_mod] = batch[f"{name_mod}_dates"]
@@ -276,4 +260,4 @@ class TerramindBaseline(BaseModule):
             x_enc = self._add_date_encodings(x_enc, dates, ref_date)
 
         logits = self.compute_logits(x_enc)
-        return batch, None, None, x_enc, logits
+        return {"logits": logits}

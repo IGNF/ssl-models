@@ -7,10 +7,7 @@ from ssl_models.conf.dataset.flair import FLAIRConfig
 from ssl_models.conf.dataset.hi_ucd import HiUCDConfig
 from ssl_models.conf.dataset.pastis_hd import PASTISHDConfig
 from ssl_models.conf.dataset.s2_naip import S2NAIPConfig
-from ssl_models.conf.dataset.tempetes import (
-    REMAPPED_CLASS_NAMES,
-    TempetesConfig,
-)
+from ssl_models.conf.dataset.tempetes import REMAPPED_CLASS_NAMES, TempetesConfig
 from ssl_models.conf.dataset.utils import TargetConfig, TargetRasterConfig
 
 
