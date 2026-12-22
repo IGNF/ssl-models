@@ -5,8 +5,8 @@ view type, instantiated with `Augment(dataset, **vars(transform), **vars(view))`
 from the transform shared by the views of an augmentation config and the view
 config: parameters left out of a config take the defaults of `Augment`.
 Pretraining uses the `augment` config of the SSL models (global views, and local
-views for DINO), probing and finetuning the `augment_downstream` config of all
-models (a single view per phase).
+views for DINO), finetuning and post-training the `augment_downstream` config of
+all models (a single view per phase).
 Read-time augmentations (random crop and dates) are set in the data config.
 """
 
@@ -83,9 +83,12 @@ class DINOv3AugmentConfig(AugmentConfig):
 
 @dataclass
 class DownstreamAugmentConfig:
-    """Probing and finetuning augmentation: a single view per phase (by default, of
-    the full extent at the image sizes)."""
+    """Finetuning and post-training augmentation: a single view per phase, by
+    default of the full extent, at the image sizes in finetuning and at twice the
+    image sizes in post-training."""
 
     transform: TransformConfig = field(default_factory=TransformConfig)
-    probe_view: ViewConfig = field(default_factory=ViewConfig)
     finetune_view: ViewConfig = field(default_factory=ViewConfig)
+    posttrain_view: ViewConfig = field(
+        default_factory=lambda: ViewConfig(size_ratio=2),
+    )

@@ -5,8 +5,9 @@ teacher that sees the unmasked global views. The global and local views come
 from the shared augmentations (`ssl_models.train.augment.Augment`, with
 `DINOv3AugmentConfig`), with random crops, jitter and blur at train only (flips at
 all stages). The DINOv3 module (`self.model`) samples the masks and applies the
-DINO and iBOT heads; this module computes the losses from its outputs. Probing and
-finetuning use its probing/finetuning heads, on the single view of the phase.
+DINO and iBOT heads; this module computes the losses from its outputs. Finetuning
+and post-training use its heads (also probed during pretraining), on the single
+view of the phase.
 The optimization is the shared one of `LitBase`, with the DINOv3 defaults of the
 `dinov3_pretrain` optimizer config, and the teacher is the shared EMA model,
 updated at each step; the teacher temperature schedule is set here. The DINO,
@@ -180,7 +181,7 @@ class LitDINOv3(LitBase):
     def compute_logs_dino(
         self,
         views: dict[str, dict[str, Tensor]],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         stage: Literal["train", "val", "test"],
     ) -> tuple[dict[str, Tensor], dict[str, Tensor], dict[str, Tensor]]:
         """Visu of the views: first sample (rows 0, 1, ...: its views), first date."""
@@ -247,7 +248,11 @@ class LitDINOv3(LitBase):
         views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, Tensor]:
-        """Pretraining step, on the batches of the global and local (if any) views."""
+        """Pretraining step, on the batches of the global and local (if any) views.
+
+        The heads probe the global views (on detached features): those of the
+        student in training, those of the teacher otherwise.
+        """
         # student: masked global views, local views; teacher (frozen EMA copy, no
         # autograd graph): unmasked global views, with the iBOT head at the masked
         # positions of the student
@@ -266,6 +271,9 @@ class LitDINOv3(LitBase):
             teacher=True,
             mask_rec=student_global["mask_rec"],
         )
+        logits = (
+            student_global["logits"] if stage == "train" else teacher_global["logits"]
+        )
 
         loss_rec, losses_rec, teacher_stats = self.compute_loss_dino(
             student_global,
@@ -273,6 +281,7 @@ class LitDINOv3(LitBase):
             teacher_global,
             stage=stage,
         )
+        loss_pred = self.compute_loss_pred(views["global"], logits, stage=stage)
 
         log_inputs, log_preds, log_targets = self.compute_logs_dino(
             views,
@@ -280,8 +289,9 @@ class LitDINOv3(LitBase):
             stage=stage,
         )
         return {
-            "loss": loss_rec,
+            "loss": loss_rec + loss_pred,
             "loss_rec": loss_rec,
+            "loss_pred": loss_pred,
             "log_inputs": log_inputs,
             "log_preds": log_preds,
             "log_targets": log_targets,

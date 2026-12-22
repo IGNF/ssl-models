@@ -21,7 +21,7 @@ class PASTISHDDataset(GenericDataset):
         stage: Literal["train", "val", "test"],
         random_dates: bool,
         random_crop: bool,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         **kwargs,  # noqa: ARG002, ANN003
     ) -> None:
         super().__init__(

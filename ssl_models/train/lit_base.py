@@ -36,27 +36,28 @@ class LitBase(LightningModule, ABC):
         augment: AugmentConfig,
         augment_downstream: DownstreamAugmentConfig,
     ) -> None:
+        """Set up the augmentations and the metrics."""
         super().__init__()
         self.dataset = dataset
 
         # GPU augmentations (resize, flips, crops, jitter, blur), shared by all
         # models, {phase: {view: Augment}}: the global (and local) views of
-        # pretraining, the single "global" view of probing and of finetuning
-        self.augment = {"pretrain": {}, "probe": {}, "finetune": {}}
+        # pretraining, the single "global" view of finetuning and of post-training
+        self.augment = {"pretrain": {}, "finetune": {}, "posttrain": {}}
         for ssl_phase, name_view, transform, view in (
             ("pretrain", "global", augment.transform, augment.global_view),
             ("pretrain", "local", augment.transform, augment.local_view),
-            (
-                "probe",
-                "global",
-                augment_downstream.transform,
-                augment_downstream.probe_view,
-            ),
             (
                 "finetune",
                 "global",
                 augment_downstream.transform,
                 augment_downstream.finetune_view,
+            ),
+            (
+                "posttrain",
+                "global",
+                augment_downstream.transform,
+                augment_downstream.posttrain_view,
             ),
         ):
             if view.num_views > 0:
@@ -256,7 +257,7 @@ class LitBase(LightningModule, ABC):
             self.update_ema()
 
     def on_train_epoch_end(self) -> None:
-        """EMA update after each epoch, in probing / finetuning."""
+        """EMA update after each epoch, in finetuning / post-training."""
         if self.ema_model is not None and self.trainer.ssl_phase != "pretrain":
             self.update_ema()
 
@@ -265,8 +266,8 @@ class LitBase(LightningModule, ABC):
 
         In pretraining (an update at each step), a cosine schedule over the fit
         from `ema_momentum` (default `1 - 1 / (0.2 * nb of steps)`) to
-        `ema_momentum_end` (constant if None). In probing / finetuning (an update
-        at each epoch), a constant `1 - 1 / (0.2 * nb of epochs)`.
+        `ema_momentum_end` (constant if None). In finetuning / post-training (an
+        update at each epoch), a constant `1 - 1 / (0.2 * nb of epochs)`.
         """
         if self.trainer.ssl_phase == "pretrain":
             # called after the optimizer step, which increments `global_step`
@@ -298,7 +299,7 @@ class LitBase(LightningModule, ABC):
         self,
         batch: dict[str, Tensor],
         logits: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         stage: Literal["train", "val", "test"],
     ) -> tuple[
         dict[str, Tensor],
@@ -361,9 +362,10 @@ class LitBase(LightningModule, ABC):
         batch: dict[str, Tensor],
         logits: dict[str, Tensor],
         stage: Literal["train", "val", "test"],
-    ) -> Tensor:
+    ) -> Tensor | int:
         """Compute the prediction loss, summed over the targets, and update the
-        metrics."""
+        metrics. Without logits (dataset without targets), 0: an int, so not logged
+        at the step level."""
         loss_pred = 0
         for name_target, target in self.dataset.targets.items():
             logits_target = logits[name_target]
@@ -410,29 +412,32 @@ class LitBase(LightningModule, ABC):
                 logits_selected,
                 targets_selected,
             )
-        if not isinstance(loss_pred, Tensor):
-            loss_pred = 0 * list(logits.values()).pop().mean()
-
         self.metrics[f"loss_pred_{stage}"].update(loss_pred)
+
+        if not isinstance(loss_pred, Tensor):
+            loss_pred = 0 * list(logits.values()).pop().mean() if logits else 0
+
         return loss_pred
 
-    def probe_or_finetune_step(
+    def downstream_step(
         self,
         views: dict[str, dict[str, Tensor]],
         stage: Literal["train", "val", "test"],
     ) -> dict[str, torch.Tensor]:
-        """Probing/finetuning step, on the single "global" view."""
+        """Finetuning / post-training step, on the single "global" view, with the
+        heads on detached features if `detach_backbone` (see `OptFinetuneConfig`).
+        Outside of training, the EMA model (if any) is used."""
         batch = views["global"]
-        if (
-            self.trainer.ssl_phase == "finetune"
-            and stage != "train"
-            and self.ema_model is not None
-        ):
+        if stage != "train" and self.ema_model is not None:
             model = self.ema_model
         else:
             model = self.model
 
-        outputs = model(batch, ssl_phase=self.trainer.ssl_phase)
+        outputs = model(
+            batch,
+            ssl_phase=self.trainer.ssl_phase,
+            detach=self.trainer.opt.detach_backbone,
+        )
 
         loss_pred = self.compute_loss_pred(batch, outputs["logits"], stage=stage)
         log_inputs, log_preds, log_targets = self.compute_logs_pred(
@@ -466,7 +471,7 @@ class LitBase(LightningModule, ABC):
         }
         if ssl_phase == "pretrain":
             return self.pretrain_step(views, stage)
-        return self.probe_or_finetune_step(views, stage)
+        return self.downstream_step(views, stage)
 
     def training_step(
         self,

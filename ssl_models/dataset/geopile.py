@@ -21,7 +21,7 @@ class GeoPileDataset(GenericDataset):
         dataset: DatasetConfig,
         root_dir: Path,
         stage: Literal["train", "val", "test"],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         **kwargs,  # noqa: ARG002, ANN003
     ) -> None:
         super().__init__(
@@ -41,7 +41,7 @@ class GeoPileDataset(GenericDataset):
         match ssl_phase:
             case "pretrain":
                 csv_data = pd.read_csv(csv_path)
-            case "probe" | "finetune":
+            case "finetune" | "posttrain":
                 csv_data = pd.read_csv(csv_path)
                 csv_data = csv_data[
                     np.any(

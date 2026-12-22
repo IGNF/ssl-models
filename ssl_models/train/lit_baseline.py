@@ -18,7 +18,7 @@ torch.set_float32_matmul_precision(precision="medium")
 
 
 class LitBaseline(LitBase):
-    """Baseline module for probing and finetuning (no pretraining).
+    """Baseline module for finetuning and post-training (no pretraining).
 
     The baselines have fixed grid sizes: their views must be at the image sizes.
     """

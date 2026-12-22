@@ -31,7 +31,8 @@ The shared steps are the embedding of the patch and CLS tokens (`embed`), the
 position (absolute sin-cos or RoPE) and date encodings (`add_encodings`,
 `add_rope`), the drop of whole modalities / dates (`keep_view`), the encoder
 stacks on the sequences of registers, CLS tokens and patch tokens (`encode`),
-and the probing / finetuning heads (`compute_logits`).
+and the finetuning / post-training heads (`compute_logits`), also probed during
+pretraining.
 """
 
 import math
@@ -282,7 +283,7 @@ class BaseSSL(nn.Module):
             nn.Parameter(torch.zeros(embed_dim)) if enc_mask_token else None
         )
 
-        # probing / finetuning heads, on the patch tokens or CLS tokens
+        # finetuning / post-training heads, on the patch tokens or CLS tokens
         self.heads = nn.ModuleDict()
         for name_target, target in dataset.targets.items():
             if isinstance(target, RasterConfig):
@@ -433,7 +434,7 @@ class BaseSSL(nn.Module):
     def keep_view(
         self,
         x: dict[str, Tensor],
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         teacher: bool = False,
     ) -> dict[str, Tensor] | None:
         """Sample the kept tokens of a view, dropping whole modalities / dates (in
@@ -655,11 +656,12 @@ class BaseSSL(nn.Module):
         self,
         x: dict[str, Tensor],
         x_cls: dict[str, Tensor] | None,
-        ssl_phase: Literal["probe", "finetune"],
+        detach: bool,
     ) -> dict[str, Tensor]:
         """Logits of the heads from the encoded tokens (grouped): the patch tokens
-        for segmentation, the CLS tokens (if any, else the patch tokens) for
-        classification."""
+        for segmentation (resampled to the grid of the ref input in the view), the
+        CLS tokens (if any, else the patch tokens) for classification, detached if
+        `detach` (probing)."""
         x = self.ungroup(x)
         grid_size = {name_mod: round(x[name_mod].shape[2] ** 0.5) for name_mod in x}
 
@@ -692,13 +694,7 @@ class BaseSSL(nn.Module):
         for name_target, target in self.dataset.targets.items():
             match target.type_target:
                 case "segment" | "change_detect":
-                    logits[name_target] = self.heads[name_target](
-                        x_seg,
-                        ssl_phase=ssl_phase,
-                    )
+                    logits[name_target] = self.heads[name_target](x_seg, detach)
                 case "multilabel_classif" | "classif":
-                    logits[name_target] = self.heads[name_target](
-                        x_cls,
-                        ssl_phase=ssl_phase,
-                    )
+                    logits[name_target] = self.heads[name_target](x_cls, detach)
         return logits

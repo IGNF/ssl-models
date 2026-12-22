@@ -84,7 +84,7 @@ def dict_datetimes(datetime_dict: dict | str, start: int = 0) -> np.ndarray:
 def read_csv(
     csv_dir: Path,
     stage: Literal["train", "val", "test"],
-    ssl_phase: Literal["pretrain", "probe", "finetune"],
+    ssl_phase: Literal["pretrain", "finetune", "posttrain"],
     version: str | None = None,
     balance_pretrain: bool = False,
     filter_percent: int | None = None,

@@ -19,7 +19,7 @@ class TensorBoardLogger(TensorBoardLogger):
 
     def __init__(
         self,
-        ssl_phase: Literal["pretrain", "probe", "finetune"],
+        ssl_phase: Literal["pretrain", "finetune", "posttrain"],
         save_dir: str,
         name: str,
         version: str,
@@ -203,9 +203,8 @@ class MetricsLogger(Callback):
         pl_module: LightningModule,
         stage: Literal["train", "val", "test"],
     ) -> None:
-        """Log the epoch loss and, in probing / finetuning, the metrics of each
-        target: scalar metrics, per-class metrics (see `log_per_class_metric`) and
-        confusion matrices."""
+        """Log the epoch losses and the metrics of each target: scalar metrics,
+        per-class metrics (see `log_per_class_metric`) and confusion matrices."""
         if trainer.ssl_phase == "pretrain":
             self.log_metric(
                 pl_module=pl_module,
@@ -213,7 +212,6 @@ class MetricsLogger(Callback):
                 value=pl_module.metrics[f"loss_rec_{stage}"].compute(),
             )
             pl_module.metrics[f"loss_rec_{stage}"].reset()
-            return
 
         self.log_metric(
             pl_module=pl_module,
@@ -298,7 +296,7 @@ class MetricsLogger(Callback):
         match trainer.ssl_phase:
             case "pretrain":
                 name_loss = "loss_rec"
-            case "probe" | "finetune":
+            case "finetune" | "posttrain":
                 name_loss = "loss_pred"
 
         scalars = {

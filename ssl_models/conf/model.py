@@ -20,11 +20,11 @@ class ModelConfig:
     The EMA model (if any) is updated at each step in pretraining, with a
     momentum following a cosine from `ema_momentum` (default
     `1 - 1 / (0.2 * nb of steps)`) to `ema_momentum_end` (constant if None), and
-    at each epoch in probing / finetuning, with a constant momentum
+    at each epoch in finetuning / post-training, with a constant momentum
     `1 - 1 / (0.2 * nb of epochs)`.
 
     The augmentation is `augment` in pretraining (SSL models only, model-specific
-    config), and `augment_downstream` in probing / finetuning.
+    config), and `augment_downstream` in finetuning / post-training.
     """
 
     fusion_mode: str = "group"
